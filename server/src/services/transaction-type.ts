@@ -128,6 +128,12 @@ export const isVenmoAccount = (
   accountName?: string | null,
 ): boolean => [institutionName, accountName].some((text) => Boolean(text) && /venmo/i.test(text as string));
 
+/** The local ids of every account in the list that `isVenmoAccount` matches. */
+export const venmoAccountIdsFrom = (
+  accounts: { id: string; institution_name?: string | null; account_name?: string | null }[],
+): Set<string> =>
+  new Set(accounts.filter((a) => isVenmoAccount(a.institution_name, a.account_name)).map((a) => a.id));
+
 /**
  * Detect transaction type based on amount and patterns.
  *

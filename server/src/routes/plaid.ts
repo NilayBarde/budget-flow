@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { supabase } from '../db/supabase.js';
 import * as plaidService from '../services/plaid.js';
 import { applySyncResult } from '../services/sync-transactions.js';
-import { isVenmoAccount } from '../services/transaction-type.js';
+import { venmoAccountIdsFrom } from '../services/transaction-type.js';
 import { redactError } from '../services/plaid-errors.js';
 import { recordSyncFailure } from '../services/sync-error.js';
 import { toPublicAccount } from '../services/account-redaction.js';
@@ -285,8 +285,8 @@ router.post('/exchange-token', asyncHandler(async (req, res) => {
     // Create a map of Plaid account IDs to our account IDs
     const accountIdMap = new Map(createdAccounts.map(a => [a.plaid_account_id, a.id]));
     const accountTypeById = new Map(createdAccounts.map(a => [a.id, a.account_type]));
-    const venmoAccountIds = new Set(
-      createdAccounts.filter(a => isVenmoAccount(institutionName, a.account_name)).map(a => a.id),
+    const venmoAccountIds = venmoAccountIdsFrom(
+      createdAccounts.map(a => ({ id: a.id, institution_name: institutionName, account_name: a.account_name })),
     );
 
     try {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectTransactionType, isVenmoAccount } from '../transaction-type.js';
+import { detectTransactionType, isVenmoAccount, venmoAccountIdsFrom } from '../transaction-type.js';
 
 describe('detectTransactionType', () => {
   // ── Transfer detection via text patterns ──────────────────────────────
@@ -499,5 +499,24 @@ describe('isVenmoAccount', () => {
 
   it('does not match when both names are null', () => {
     expect(isVenmoAccount(null, null)).toBe(false);
+  });
+});
+
+describe('venmoAccountIdsFrom', () => {
+  it('returns the ids of only the accounts isVenmoAccount matches', () => {
+    const ids = venmoAccountIdsFrom([
+      { id: 'a1', institution_name: 'Venmo', account_name: 'Personal Profile' },
+      { id: 'a2', institution_name: 'Chase', account_name: 'Checking' },
+      { id: 'a3', institution_name: 'Chase', account_name: 'My Venmo Balance' },
+    ]);
+    expect(ids).toEqual(new Set(['a1', 'a3']));
+  });
+
+  it('returns an empty set when there is no Venmo account', () => {
+    expect(venmoAccountIdsFrom([{ id: 'a1', institution_name: 'Chase', account_name: 'Checking' }])).toEqual(new Set());
+  });
+
+  it('returns an empty set for an empty list', () => {
+    expect(venmoAccountIdsFrom([])).toEqual(new Set());
   });
 });

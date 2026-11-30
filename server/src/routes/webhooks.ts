@@ -3,7 +3,7 @@ import { supabase } from '../db/supabase.js';
 import * as plaidService from '../services/plaid.js';
 import { buildAccountResolver } from '../services/sync-attribution.js';
 import { applySyncResult } from '../services/sync-transactions.js';
-import { isVenmoAccount } from '../services/transaction-type.js';
+import { venmoAccountIdsFrom } from '../services/transaction-type.js';
 import { redactError } from '../services/plaid-errors.js';
 import { recordSyncFailure } from '../services/sync-error.js';
 
@@ -42,9 +42,7 @@ const syncItem = async (itemAccounts: ItemAccount[], historicalComplete = false)
       syncResult,
       resolveAccountId,
       accountTypeById: new Map(itemAccounts.map(a => [a.id, a.account_type])),
-      venmoAccountIds: new Set(
-        itemAccounts.filter(a => isVenmoAccount(a.institution_name, a.account_name)).map(a => a.id),
-      ),
+      venmoAccountIds: venmoAccountIdsFrom(itemAccounts),
       historicalComplete,
     });
   } catch (error) {
