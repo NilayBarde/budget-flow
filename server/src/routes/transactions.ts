@@ -778,7 +778,6 @@ router.post('/:id/tags/:tagId', async (req, res) => {
   }
 });
 
-// Bulk add tag to multiple transactions
 // Bulk set the category on multiple transactions (e.g. clearing the "needs review" backlog
 // a page at a time). Also clears needs_review, same as a single-transaction category edit does.
 router.post('/bulk/category', async (req, res) => {
@@ -806,6 +805,7 @@ router.post('/bulk/category', async (req, res) => {
   }
 });
 
+// Bulk add tag to multiple transactions
 router.post('/bulk/tags', async (req, res) => {
   try {
     const { transactionIds, tagId } = req.body;

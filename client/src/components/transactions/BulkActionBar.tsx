@@ -23,6 +23,17 @@ interface BulkActionBarProps {
   appliedCategory?: Category | null;
 }
 
+// Pure (no component state), so it lives outside the component body.
+const summarizeBulkProgress = (appliedCategory: Category | null, addedTagCount: number): string => {
+  const parts = [
+    appliedCategory && `category set to ${appliedCategory.name}`,
+    addedTagCount > 0 && `${addedTagCount} tag${addedTagCount !== 1 ? 's' : ''} added`,
+  ].filter((part): part is string => Boolean(part));
+  if (parts.length === 0) return 'Choose tags or a category';
+  const summary = parts.join(', ');
+  return summary.charAt(0).toUpperCase() + summary.slice(1);
+};
+
 export const BulkActionBar = ({ 
   selectedCount, 
   tags, 
@@ -79,11 +90,7 @@ export const BulkActionBar = ({
                 {selectedCount} transaction{selectedCount !== 1 ? 's' : ''} selected
               </div>
               <div className="text-sm text-slate-400">
-                {appliedCategory
-                  ? `Category set to ${appliedCategory.name}`
-                  : addedTags.length > 0
-                  ? `${addedTags.length} tag${addedTags.length !== 1 ? 's' : ''} added`
-                  : 'Choose tags or a category'}
+                {summarizeBulkProgress(appliedCategory, addedTags.length)}
               </div>
             </div>
           </div>
