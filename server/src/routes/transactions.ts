@@ -779,6 +779,33 @@ router.post('/:id/tags/:tagId', async (req, res) => {
 });
 
 // Bulk add tag to multiple transactions
+// Bulk set the category on multiple transactions (e.g. clearing the "needs review" backlog
+// a page at a time). Also clears needs_review, same as a single-transaction category edit does.
+router.post('/bulk/category', async (req, res) => {
+  try {
+    const { transactionIds, categoryId } = req.body;
+
+    if (!transactionIds || !Array.isArray(transactionIds) || transactionIds.length === 0) {
+      return res.status(400).json({ message: 'Transaction IDs array is required' });
+    }
+
+    if (!categoryId) {
+      return res.status(400).json({ message: 'Category ID is required' });
+    }
+
+    const { error } = await supabase
+      .from('transactions')
+      .update({ category_id: categoryId, needs_review: false })
+      .in('id', transactionIds);
+
+    if (error) throw error;
+    res.json({ updated: transactionIds.length });
+  } catch (error) {
+    console.error('Error bulk setting category:', error);
+    res.status(500).json({ message: 'Failed to bulk set category' });
+  }
+});
+
 router.post('/bulk/tags', async (req, res) => {
   try {
     const { transactionIds, tagId } = req.body;

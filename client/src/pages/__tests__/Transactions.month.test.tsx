@@ -16,6 +16,7 @@ vi.mock('../../hooks', async (importOriginal) => {
     useTags: () => ({ data: [] }),
     useExpectedIncome: () => ({ expectedIncome: 0 }),
     useBulkAddTagToTransactions: mutation,
+    useBulkSetCategory: mutation,
     useDeleteTransaction: mutation,
     useBulkDeleteTransactions: mutation,
     usePrefetchAdjacentMonths: () => {},

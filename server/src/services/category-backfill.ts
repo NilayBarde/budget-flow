@@ -1,7 +1,8 @@
-import { categorizeWithPlaid, resolveCategoryId, type PlaidPFC } from './categorizer.js';
+import { categorizeByNoteKeywords, categorizeWithPlaid, resolveCategoryId, type PlaidPFC } from './categorizer.js';
 
 export interface BackfillRow {
   id: string;
+  account_id: string;
   merchant_name: string | null;
   transaction_type: string;
   category_id: string | null;
@@ -12,7 +13,7 @@ export interface BackfillRow {
 export interface BackfillPlanItem {
   id: string;
   categoryId: string;
-  source: 'rule' | 'history' | 'plaid';
+  source: 'rule' | 'history' | 'plaid' | 'note';
 }
 
 interface BackfillInput {
@@ -20,6 +21,14 @@ interface BackfillInput {
   /** Merchant name (lower case) to the category the user's rule gives it. Rules with no category are left out. */
   ruleCategoryByMerchant: ReadonlyMap<string, string>;
   categoryIdByName: ReadonlyMap<string, string>;
+  /**
+   * Accounts where note-keyword matching (see `categorizeByNoteKeywords`) is safe to try. Keyword text
+   * matching only belongs where the "merchant" is a free-text note, not a real business name — a linked
+   * P2P account (Venmo, say) guarantees that; a normal bank/card account does not, and running the same
+   * keywords there risks a real false positive (e.g. "Budget Rent a Car" matching "rent" -> Housing instead
+   * of its real category). Defaults to none, so callers opt in explicitly.
+   */
+  noteKeywordAccountIds?: ReadonlySet<string>;
 }
 
 // History is only trusted when it is a pattern, not a single data point.
@@ -33,7 +42,12 @@ const merchantKey = (name: string | null) => (name ?? '').trim().toLowerCase();
  * first the merchant's rule, then what the user has done with that merchant before (when it is consistent),
  * and only then Plaid's category. A row nothing can place is left out, so it stays flagged for review.
  */
-export const planCategoryBackfill = ({ rows, ruleCategoryByMerchant, categoryIdByName }: BackfillInput): BackfillPlanItem[] => {
+export const planCategoryBackfill = ({
+  rows,
+  ruleCategoryByMerchant,
+  categoryIdByName,
+  noteKeywordAccountIds = new Set(),
+}: BackfillInput): BackfillPlanItem[] => {
   const isSpending = (r: BackfillRow) => r.transaction_type === 'expense' || r.transaction_type === 'return';
 
   // Income and Investment belong to rows typed that way; spending is never filed under them.
@@ -85,7 +99,22 @@ export const planCategoryBackfill = ({ rows, ruleCategoryByMerchant, categoryIdB
     if (r.plaid_category) {
       const result = categorizeWithPlaid(r.merchant_name ?? '', r.original_description, r.plaid_category);
       const plaidCategory = resolveCategoryId(result.categoryName, categoryIdByName);
-      if (plaidCategory && !reserved.has(plaidCategory)) plan.push({ id: r.id, categoryId: plaidCategory, source: 'plaid' });
+      if (plaidCategory && !reserved.has(plaidCategory)) {
+        plan.push({ id: r.id, categoryId: plaidCategory, source: 'plaid' });
+        continue;
+      }
+    }
+
+    // Last resort, and only inside a confirmed P2P account: the "merchant" there is a person's name, so
+    // Plaid's category is useless (OTHER or a transfer primary) — but the note itself often has real
+    // signal ("electric", "dinner", "rent"). Outside such an account the same keywords are unsafe: a real
+    // merchant name can collide with one ("Budget Rent a Car" contains "rent").
+    if (noteKeywordAccountIds.has(r.account_id)) {
+      const noteCategory = categorizeByNoteKeywords(r.original_description) ?? categorizeByNoteKeywords(r.merchant_name);
+      if (noteCategory) {
+        const id = resolveCategoryId(noteCategory, categoryIdByName);
+        if (id && !reserved.has(id)) plan.push({ id: r.id, categoryId: id, source: 'note' });
+      }
     }
   }
   return plan;

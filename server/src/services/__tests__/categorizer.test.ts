@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   categorizeWithPlaid,
+  categorizeByNoteKeywords,
   resolveCategoryId,
   PLAID_PFC_MAP,
   KNOWN_CATEGORY_NAMES,
@@ -119,6 +120,42 @@ describe('the Plaid category map', () => {
 
   it('leaves a transaction with no Plaid category for review', () => {
     expect(categorizeWithPlaid('M', null, null)).toEqual({ categoryName: null, needsReview: true, source: 'none' });
+  });
+});
+
+describe('categorizeByNoteKeywords', () => {
+  it.each([
+    ['Jason Burke "electric 9/27-10/28"', 'Utilities'],
+    ['Matt Vieira "Sept wifi"', 'Utilities'],
+    ['Griffin Byer "March rent"', 'Housing'],
+    ['Natalie McAleer "Dinner"', 'Dining'],
+    ['Caroline Thibault "Sauced wine bar"', 'Bars'],
+    ['Jason Burke "Coffee"', 'Coffee'],
+    ['Matt Vieira "Uber home"', 'Transportation'],
+    ['Jason Burke "Flight"', 'Travel'],
+    ['Will Hodge "Groceries"', 'Groceries'],
+    ['Jason Burke "Ticket"', 'Entertainment'],
+  ])('matches "%s" to %s', (text, expected) => {
+    expect(categorizeByNoteKeywords(text)).toBe(expected);
+  });
+
+  it('returns null for text with no recognizable keyword', () => {
+    expect(categorizeByNoteKeywords('Matt Vieira "I spent $100 on booze/halal so gimme a few dollars :)"')).toBeNull();
+  });
+
+  it('returns null for null or empty text', () => {
+    expect(categorizeByNoteKeywords(null)).toBeNull();
+    expect(categorizeByNoteKeywords(undefined)).toBeNull();
+    expect(categorizeByNoteKeywords('')).toBeNull();
+  });
+
+  it.each([
+    'Jan pho + Thai Boston minus air train',
+    'Bk backyard food + sushi minus drink',
+    'Dinner without the drinks',
+    'Groceries excluding the wine',
+  ])('does not guess when the note says something is excluded: "%s"', (text) => {
+    expect(categorizeByNoteKeywords(text)).toBeNull();
   });
 });
 

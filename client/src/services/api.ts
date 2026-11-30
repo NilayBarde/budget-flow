@@ -369,6 +369,12 @@ export const bulkAddTagToTransactions = (transactionIds: string[], tagId: string
     body: JSON.stringify({ transactionIds, tagId }),
   });
 
+export const bulkSetCategory = (transactionIds: string[], categoryId: string) =>
+  fetchApi<{ updated: number }>('/transactions/bulk/category', {
+    method: 'POST',
+    body: JSON.stringify({ transactionIds, categoryId }),
+  });
+
 export const bulkSplitTransactions = (transactionIds: string[], numPeople: number) =>
   fetchApi<{ split: number; skipped: number }>('/transactions/bulk/splits', {
     method: 'POST',
