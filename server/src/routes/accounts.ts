@@ -2,9 +2,10 @@ import { Router } from 'express';
 import { supabase } from '../db/supabase.js';
 import * as plaidService from '../services/plaid.js';
 import { categorizeWithPlaid, cleanMerchantName, PlaidPFC } from '../services/categorizer.js';
-import { detectTransactionType } from '../services/transaction-type.js';
+import { detectTransactionType, isP2PPaymentText } from '../services/transaction-type.js';
 import { loadManuallyTypedIds, loadMerchantMappings, resolveTransactionType } from '../services/merchant-mappings.js';
 import { getCategoryIdForType } from '../services/category-lookup.js';
+import { flagIfDuplicateReimbursement } from '../services/reimbursement-flagging.js';
 import { buildAccountResolver } from '../services/sync-attribution.js';
 import { reconcilePendingTransaction } from '../services/pending-reconciliation.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -332,6 +333,13 @@ router.post('/:id/sync', async (req, res) => {
       });
 
       addedCount++;
+
+      // A P2P return (Venmo/Zelle/Cash App) might be the repayment for an expense
+      // that's already been netted down via an is_my_share split — flag it instead of
+      // letting both silently discount the same spend.
+      if (transactionType === 'return' && isP2PPaymentText(texts)) {
+        await flagIfDuplicateReimbursement(newTxId, tx.amount, tx.date);
+      }
 
       // If this posted transaction supersedes a pending auth, carry the pending
       // row's edits/splits onto it and remove the pending row (prevents the

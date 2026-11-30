@@ -36,6 +36,14 @@ export const TransactionRow = ({ transaction, onEdit, onSplit, onDelete, isSelec
   const isIncome = transactionType === 'income';
   const isInvestment = transactionType === 'investment';
   const isReturn = transactionType === 'return';
+  const isPossibleDuplicate = Boolean(transaction.possible_duplicate_of);
+
+  const possibleDuplicateBadge = isPossibleDuplicate && (
+    <Badge color="#f43f5e" size="sm">
+      <AlertCircle className="h-3 w-3 mr-1 inline" />
+      Possible duplicate
+    </Badge>
+  );
   
   const handleToggleMenu = useCallback(() => {
     setShowMenu(prev => !prev);
@@ -136,6 +144,7 @@ export const TransactionRow = ({ transaction, onEdit, onSplit, onDelete, isSelec
                 Review
               </Badge>
             )}
+            {possibleDuplicateBadge}
           </div>
           {transaction.original_description && 
            transaction.original_description.toLowerCase() !== displayName.toLowerCase() && (
@@ -299,7 +308,7 @@ export const TransactionRow = ({ transaction, onEdit, onSplit, onDelete, isSelec
         </div>
 
         {/* Badges row */}
-        {(transaction.pending || isTransfer || isReturn || isIncome || isInvestment || transaction.is_split || transaction.is_recurring || transaction.needs_review || sortedTags.length > 0) && (
+        {(transaction.pending || isTransfer || isReturn || isIncome || isInvestment || transaction.is_split || transaction.is_recurring || transaction.needs_review || isPossibleDuplicate || sortedTags.length > 0) && (
           <div className="flex flex-wrap gap-1.5 mt-2 ml-13">
             {transaction.pending && (
               <Badge color="#f97316" size="sm">
@@ -319,6 +328,7 @@ export const TransactionRow = ({ transaction, onEdit, onSplit, onDelete, isSelec
                 Review
               </Badge>
             )}
+            {possibleDuplicateBadge}
             {sortedTags.map(tag => (
               <Badge key={tag.id} color={tag.color} size="sm">
                 {tag.name}

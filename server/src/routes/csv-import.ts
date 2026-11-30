@@ -22,8 +22,9 @@ const upload = multer({
   },
 });
 
-import { detectTransactionType, type TransactionType } from '../services/transaction-type.js';
+import { detectTransactionType, isP2PPaymentText, type TransactionType } from '../services/transaction-type.js';
 import { loadMerchantMappings, resolveTransactionType } from '../services/merchant-mappings.js';
+import { flagIfDuplicateReimbursement } from '../services/reimbursement-flagging.js';
 
 // Column mapping types for different CSV formats
 interface ColumnMapping {
@@ -529,8 +530,9 @@ router.post('/:accountId/import', upload.single('file'), async (req, res) => {
         }
 
         // Insert transaction with import_id
+        const newTxId = uuidv4();
         const { error: insertError } = await supabase.from('transactions').insert({
-          id: uuidv4(),
+          id: newTxId,
           account_id: accountId,
           plaid_transaction_id: null,
           csv_reference: reference || null,
@@ -553,6 +555,14 @@ router.post('/:accountId/import', upload.single('file'), async (req, res) => {
           errors.push(`Row ${imported + skipped + 1}: ${insertError.message}`);
         } else {
           imported++;
+
+          // A P2P return (Venmo/Zelle/Cash App) might be the repayment for an expense
+          // that's already been netted down via an is_my_share split — flag it instead
+          // of letting both silently discount the same spend.
+          if (transactionType === 'return' && isP2PPaymentText([description])) {
+            await flagIfDuplicateReimbursement(newTxId, amount, date);
+          }
+
           // Track to prevent duplicates within the same import
           existingHashes.add(generateTransactionHash(date, description, amount));
           if (reference) {

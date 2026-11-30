@@ -25,8 +25,6 @@ describe('detectTransactionType', () => {
       ['Loan Payment', 'loan payment'],
       ['Mortgage Payment', 'mortgage payment'],
       ['Monthly PMT', 'pmt abbreviation'],
-      ['Zelle Payment John', 'zelle'],
-      ['Cash App Transfer', 'cash app'],
       ['AcctVerify Micro-Deposit', 'acctverify'],
       ['Account Verification', 'account verification'],
       ['Apple Cash-Bank Xfer', 'bank xfer'],
@@ -79,7 +77,7 @@ describe('detectTransactionType', () => {
     });
 
     it('transfer pattern wins when texts array has both types', () => {
-      expect(detectTransactionType(50, ['Zelle', 'Fidelity'])).toBe('transfer');
+      expect(detectTransactionType(50, ['Autopay', 'Fidelity'])).toBe('transfer');
     });
 
     it('"Etrade Transfer" is transfer (transfer keyword takes priority)', () => {
@@ -137,6 +135,57 @@ describe('detectTransactionType', () => {
     });
   });
 
+  // ── Venmo / Zelle / Cash App are never transfers ────────────────────────
+
+  describe('P2P app detection (Venmo, Zelle, Cash App are exempt from transfer classification)', () => {
+    const p2pApps: [string, string][] = [
+      ['Venmo', 'VENMO PAYMENT'],
+      ['Zelle', 'ZELLE PAYMENT'],
+      ['Cash App', 'CASH APP TRANSFER'],
+    ];
+
+    for (const [app, text] of p2pApps) {
+      it(`incoming ${app} money is a return, even when Plaid reports TRANSFER_IN`, () => {
+        expect(detectTransactionType(-25, [app, text], { primary: 'TRANSFER_IN' })).toBe(
+          'return',
+        );
+      });
+
+      it(`outgoing ${app} money is an expense, even when Plaid reports TRANSFER_OUT`, () => {
+        expect(detectTransactionType(25, [app, text], { primary: 'TRANSFER_OUT' })).toBe(
+          'expense',
+        );
+      });
+
+      it(`incoming ${app} money is a return with no Plaid PFC at all`, () => {
+        expect(detectTransactionType(-40, [app])).toBe('return');
+      });
+
+      it(`incoming ${app} money is a return even with a legacy Transfer category`, () => {
+        expect(detectTransactionType(-40, [app], null, ['Transfer'])).toBe('return');
+      });
+
+      it(`${app} detection is case-insensitive`, () => {
+        expect(
+          detectTransactionType(-25, [app.toUpperCase()], { primary: 'TRANSFER_IN' }),
+        ).toBe('return');
+        expect(
+          detectTransactionType(-25, [app.toLowerCase()], { primary: 'TRANSFER_IN' }),
+        ).toBe('return');
+      });
+    }
+
+    it('a positive Zelle payment with a spending PFC category is an expense, not a transfer', () => {
+      expect(
+        detectTransactionType(40, ['Zelle Cafe'], { primary: 'FOOD_AND_DRINK' }),
+      ).toBe('expense');
+    });
+
+    it('a vague Plaid category does not force a Zelle payment to transfer', () => {
+      expect(detectTransactionType(50, ['Zelle Payment'], { primary: 'OTHER' })).toBe('expense');
+    });
+  });
+
   // ── Plaid spending category beats text patterns ───────────────────────
 
   describe('Plaid spending category overrides text patterns', () => {
@@ -167,9 +216,6 @@ describe('detectTransactionType', () => {
         }),
       ).toBe('transfer');
       expect(
-        detectTransactionType(40, ['Zelle Cafe'], { primary: 'FOOD_AND_DRINK' }),
-      ).toBe('transfer');
-      expect(
         detectTransactionType(317.99, ['Amex Epayment - ACH Payment Withdrawal'], {
           primary: 'GENERAL_SERVICES',
         }),
@@ -198,9 +244,6 @@ describe('detectTransactionType', () => {
     });
 
     it('vague Plaid categories still fall through to the text patterns', () => {
-      expect(
-        detectTransactionType(50, ['Zelle Payment'], { primary: 'OTHER' }),
-      ).toBe('transfer');
       expect(
         detectTransactionType(100, ['Fidelity'], { primary: 'TRANSFER_OUT' }),
       ).toBe('investment');
@@ -302,8 +345,8 @@ describe('detectTransactionType', () => {
     });
 
     it('text pattern check is case-insensitive', () => {
-      expect(detectTransactionType(50, ['ZELLE PAYMENT'])).toBe('transfer');
-      expect(detectTransactionType(50, ['zelle payment'])).toBe('transfer');
+      expect(detectTransactionType(50, ['AUTOPAY'])).toBe('transfer');
+      expect(detectTransactionType(50, ['autopay'])).toBe('transfer');
       expect(detectTransactionType(100, ['FIDELITY'])).toBe('investment');
       expect(detectTransactionType(100, ['fidelity'])).toBe('investment');
     });
@@ -311,7 +354,7 @@ describe('detectTransactionType', () => {
     it('multiple texts - any match is sufficient', () => {
       // Only the third text matches
       expect(
-        detectTransactionType(50, ['Unknown', 'Nothing', 'Zelle Transfer']),
+        detectTransactionType(50, ['Unknown', 'Nothing', 'Wire Transfer']),
       ).toBe('transfer');
     });
   });

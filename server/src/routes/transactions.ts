@@ -6,7 +6,12 @@ import { getCategoryIdForType } from '../services/category-lookup.js';
 import { getMyShareAmount, type SplitShare } from '../services/category-spend.js';
 import { filterByTag } from '../services/transaction-filters.js';
 import type { TransactionType } from '../services/transaction-type.js';
+import { isP2PPaymentText } from '../services/transaction-type.js';
 import { recurringUnmarkUpdate } from '../services/recurring-unmark.js';
+import {
+  findMatchingSplitExpense,
+  type SplitExpenseCandidate,
+} from '../services/split-reimbursement-matching.js';
 
 const router = Router();
 
@@ -786,6 +791,65 @@ router.delete('/:id/tags/:tagId', async (req, res) => {
   } catch (error) {
     console.error('Error removing tag:', error);
     res.status(500).json({ message: 'Failed to remove tag' });
+  }
+});
+
+/**
+ * One-off maintenance endpoint: scans existing P2P returns (Venmo/Zelle/Cash App) for
+ * any that look like the repayment of an existing is_my_share split, and flags
+ * `possible_duplicate_of` on them. Safe to re-run — only updates returns that don't
+ * already have a flag, so it never overwrites a match the user has reviewed/cleared.
+ */
+router.post('/flag-duplicate-reimbursements', async (req, res) => {
+  try {
+    const { data: returns, error: returnsError } = await supabase
+      .from('transactions')
+      .select('id, merchant_name, amount, date')
+      .eq('transaction_type', 'return')
+      .is('possible_duplicate_of', null);
+    if (returnsError) throw returnsError;
+
+    const p2pReturns = (returns || []).filter((t) => isP2PPaymentText([t.merchant_name || '']));
+
+    const { data: splitExpenses, error: splitsError } = await supabase
+      .from('transactions')
+      .select('id, merchant_name, date, splits:transaction_splits(amount, is_my_share)')
+      .eq('is_split', true)
+      .eq('transaction_type', 'expense');
+    if (splitsError) throw splitsError;
+
+    const candidates: SplitExpenseCandidate[] = (splitExpenses || []).map((t) => ({
+      id: t.id,
+      merchant: t.merchant_name,
+      date: t.date,
+      othersShare: ((t.splits || []) as { amount: number; is_my_share: boolean }[])
+        .filter((s) => !s.is_my_share)
+        .reduce((sum, s) => sum + Math.abs(s.amount), 0),
+    }));
+
+    let flagged = 0;
+    for (const returnTxn of p2pReturns) {
+      const match = findMatchingSplitExpense(
+        { amount: Math.abs(returnTxn.amount), date: returnTxn.date },
+        candidates,
+      );
+      if (!match) continue;
+
+      const { error: updateError } = await supabase
+        .from('transactions')
+        .update({ possible_duplicate_of: match.id })
+        .eq('id', returnTxn.id);
+      if (updateError) {
+        console.error(`Error flagging transaction ${returnTxn.id}:`, updateError);
+        continue;
+      }
+      flagged++;
+    }
+
+    res.json({ scanned: p2pReturns.length, flagged });
+  } catch (error) {
+    console.error('Error flagging duplicate reimbursements:', error);
+    res.status(500).json({ message: 'Failed to flag duplicate reimbursements' });
   }
 });
 

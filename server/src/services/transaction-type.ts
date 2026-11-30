@@ -43,8 +43,6 @@ export const TRANSFER_PATTERNS = [
   /loan\s*payment/i,
   /mortgage\s*payment/i,
   /\bpmt\b/i,
-  /zelle/i,
-  /cash\s*app/i,
   /acctverify/i,
   /account\s*verification/i,
   /bank\s*xfer/i,
@@ -54,6 +52,19 @@ export const TRANSFER_PATTERNS = [
   /money\s*in\s*cash/i,
   /\bfund\b.*money\s*(out|in)/i,
 ];
+
+// Venmo/Zelle/Cash App are P2P payment apps, not account-to-account transfers:
+// incoming P2P money is almost always someone reimbursing you (a return against an
+// expense you covered), and outgoing P2P money is almost always your share of an
+// expense. Plaid classifies both directions under its own TRANSFER_IN/TRANSFER_OUT
+// personal_finance_category, so these apps are exempted from every transfer check
+// below (patterns and Plaid PFC alike) and fall through to amount-sign based
+// return/expense detection instead.
+const P2P_PATTERNS = [/venmo/i, /zelle/i, /cash\s*app/i];
+
+/** Whether any of the given texts identify a P2P payment app (Venmo, Zelle, Cash App). */
+export const isP2PPaymentText = (texts: string[]): boolean =>
+  texts.some((text) => P2P_PATTERNS.some((pattern) => pattern.test(text)));
 
 // Plaid categories that indicate transfers (legacy category field)
 const TRANSFER_CATEGORIES = ['Transfer', 'Payment', 'Credit Card', 'Loan Payments'];
@@ -98,6 +109,8 @@ export const detectTransactionType = (
   plaidPFC?: PlaidPFC | null,
   plaidCategories?: string[] | null,
 ): TransactionType => {
+  const isP2PPayment = isP2PPaymentText(texts);
+
   const hasSpendingCategory = Boolean(
     plaidPFC?.primary && SPENDING_PFC_PRIMARY.includes(plaidPFC.primary),
   );
@@ -105,10 +118,10 @@ export const detectTransactionType = (
     ? TRANSFER_PATTERNS.filter((pattern) => !BILL_PAY_PATTERNS.includes(pattern))
     : TRANSFER_PATTERNS;
 
-  // Check for TRANSFERS before investments
-  const matchesTransferPattern = texts.some((text) =>
-    transferPatterns.some((pattern) => pattern.test(text)),
-  );
+  // Check for TRANSFERS before investments (Venmo and other P2P apps are never
+  // classified as transfers — see P2P_PATTERNS above).
+  const matchesTransferPattern =
+    !isP2PPayment && texts.some((text) => transferPatterns.some((pattern) => pattern.test(text)));
   if (matchesTransferPattern) return 'transfer';
 
   // Plaid says it's spending and nothing says money moved between accounts. Money coming
@@ -130,21 +143,23 @@ export const detectTransactionType = (
     return 'investment';
   }
 
-  // Check if Plaid says it's a transfer
-  if (pfcPrimary) {
+  // Check if Plaid says it's a transfer (skip for P2P apps like Venmo, which Plaid
+  // also files under TRANSFER_IN/TRANSFER_OUT but which aren't account transfers)
+  if (pfcPrimary && !isP2PPayment) {
     if (TRANSFER_PFC_PRIMARY.some((t) => pfcPrimary.startsWith(t.split('_')[0]))) {
       if (pfcPrimary.startsWith('TRANSFER') || pfcPrimary.startsWith('LOAN')) {
         return 'transfer';
       }
     }
-    if (pfcPrimary === 'INCOME') {
-      return 'income';
-    }
+  }
+  if (pfcPrimary === 'INCOME') {
+    return 'income';
   }
 
-  // Check if Plaid legacy category indicates transfer
+  // Check if Plaid legacy category indicates transfer (same P2P exemption)
   const hasTransferCategory =
-    plaidCategories?.some((cat) => TRANSFER_CATEGORIES.some((tc) => cat.includes(tc))) || false;
+    !isP2PPayment &&
+    (plaidCategories?.some((cat) => TRANSFER_CATEGORIES.some((tc) => cat.includes(tc))) || false);
   if (hasTransferCategory) return 'transfer';
 
   // Negative amounts (money coming in)

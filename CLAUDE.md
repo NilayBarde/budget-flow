@@ -122,10 +122,12 @@ Tests live in `__tests__/` directories next to the code they test. Use `vi.fn()`
 ## Key Domain Patterns
 
 **Transaction type detection** (server/src/services/transaction-type.ts): Priority order:
-1. Text patterns — transfer keywords (payment, zelle, autopay, wire)
+1. Text patterns — transfer keywords (payment, autopay, wire) — **P2P apps (Venmo, Zelle, Cash App) are exempt** from every transfer check here and below (see next point)
 2. Investment patterns — broker names (fidelity, robinhood, vanguard, coinbase)
-3. Plaid PFC (Personal Finance Category)
+3. Plaid PFC (Personal Finance Category) — also skipped for P2P apps, which Plaid otherwise tags `TRANSFER_IN`/`TRANSFER_OUT`
 4. Amount sign — negative + no INCOME PFC = return; positive = expense
+
+**Venmo / Zelle / Cash App**: always classified by amount sign (incoming = `return`, outgoing = `expense`), never `transfer` — `transfer` is invisible to spend totals, and P2P money is almost always a reimbursement or your share of a group expense. Canonical workflow: record the full expense (don't split it), let the P2P repayment land as `return` — net effect matches only ever paying your share, no manual steps. Reserve `is_my_share` splitting for shared costs with no separate repayment transaction. If you do both for the same expense, `server/src/services/split-reimbursement-matching.ts` (DB-aware wrapper: `reimbursement-flagging.ts`) flags the P2P return's `possible_duplicate_of` instead of silently double-netting it — surfaced as a "Possible duplicate" badge, distinct from `needs_review` (which only means "categorizer wasn't confident" and auto-clears on any category edit).
 
 **Merchant names**: Three fields — `original_description` (raw bank), `merchant_name` (Plaid computed), `merchant_display_name` (user-editable). Display name wins in UI.
 

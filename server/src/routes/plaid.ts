@@ -2,8 +2,9 @@ import { Router } from 'express';
 import { supabase } from '../db/supabase.js';
 import * as plaidService from '../services/plaid.js';
 import { categorizeWithPlaid, cleanMerchantName, PlaidPFC } from '../services/categorizer.js';
-import { detectTransactionType } from '../services/transaction-type.js';
+import { detectTransactionType, isP2PPaymentText } from '../services/transaction-type.js';
 import { loadMerchantMappings, resolveTransactionType } from '../services/merchant-mappings.js';
+import { flagIfDuplicateReimbursement } from '../services/reimbursement-flagging.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = Router();
@@ -287,8 +288,9 @@ router.post('/exchange-token', async (req, res) => {
           categoryId = categoryMap.get('Investment') || null;
         }
 
+        const newTxId = uuidv4();
         await supabase.from('transactions').insert({
-          id: uuidv4(),
+          id: newTxId,
           account_id: accountId,
           plaid_transaction_id: tx.transaction_id,
           amount: tx.amount,
@@ -306,6 +308,13 @@ router.post('/exchange-token', async (req, res) => {
           plaid_category: plaidPFC || null,
         });
         syncedCount++;
+
+        // A P2P return (Venmo/Zelle/Cash App) might be the repayment for an expense
+        // that's already been netted down via an is_my_share split — flag it instead
+        // of letting both silently discount the same spend.
+        if (transactionType === 'return' && isP2PPaymentText(texts)) {
+          await flagIfDuplicateReimbursement(newTxId, tx.amount, tx.date);
+        }
       }
 
       // Save the cursor for future syncs - store on the first account (they all share the same access token)
