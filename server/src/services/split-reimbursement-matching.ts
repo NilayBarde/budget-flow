@@ -24,7 +24,9 @@ const AMOUNT_TOLERANCE_RATIO = 0.02;
 
 // A Venmo/Zelle/Cash App repayment can lag the original charge by a while, but can't
 // precede it (negative days), and a very old split is unlikely to be what this is for.
-const MATCH_WINDOW_DAYS = 30;
+// Exported so the DB-aware caller (reimbursement-flagging.ts) doesn't have to
+// re-derive the lookback window.
+export const MATCH_WINDOW_DAYS = 30;
 
 const dayDiff = (from: string, to: string): number =>
   Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -68,7 +70,3 @@ export function findMatchingSplitExpense(
 
   return best;
 }
-
-// Exposed so the DB-aware caller (reimbursement-flagging.ts) doesn't have to
-// re-derive the lookback window.
-export { MATCH_WINDOW_DAYS };

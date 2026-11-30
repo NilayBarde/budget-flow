@@ -5,13 +5,10 @@ import { categorizeWithPlaid, cleanMerchantName } from '../services/categorizer.
 import { getCategoryIdForType } from '../services/category-lookup.js';
 import { getMyShareAmount, type SplitShare } from '../services/category-spend.js';
 import { filterByTag } from '../services/transaction-filters.js';
-import type { TransactionType } from '../services/transaction-type.js';
-import { isP2PPaymentText } from '../services/transaction-type.js';
+import { isP2PPaymentText, type TransactionType } from '../services/transaction-type.js';
 import { recurringUnmarkUpdate } from '../services/recurring-unmark.js';
-import {
-  findMatchingSplitExpense,
-  type SplitExpenseCandidate,
-} from '../services/split-reimbursement-matching.js';
+import { findMatchingSplitExpense } from '../services/split-reimbursement-matching.js';
+import { toCandidates } from '../services/reimbursement-flagging.js';
 
 const router = Router();
 
@@ -804,12 +801,14 @@ router.post('/flag-duplicate-reimbursements', async (req, res) => {
   try {
     const { data: returns, error: returnsError } = await supabase
       .from('transactions')
-      .select('id, merchant_name, amount, date')
+      .select('id, merchant_name, original_description, amount, date')
       .eq('transaction_type', 'return')
       .is('possible_duplicate_of', null);
     if (returnsError) throw returnsError;
 
-    const p2pReturns = (returns || []).filter((t) => isP2PPaymentText([t.merchant_name || '']));
+    const p2pReturns = (returns || []).filter((t) =>
+      isP2PPaymentText([t.merchant_name || '', t.original_description || '']),
+    );
 
     const { data: splitExpenses, error: splitsError } = await supabase
       .from('transactions')
@@ -818,14 +817,7 @@ router.post('/flag-duplicate-reimbursements', async (req, res) => {
       .eq('transaction_type', 'expense');
     if (splitsError) throw splitsError;
 
-    const candidates: SplitExpenseCandidate[] = (splitExpenses || []).map((t) => ({
-      id: t.id,
-      merchant: t.merchant_name,
-      date: t.date,
-      othersShare: ((t.splits || []) as { amount: number; is_my_share: boolean }[])
-        .filter((s) => !s.is_my_share)
-        .reduce((sum, s) => sum + Math.abs(s.amount), 0),
-    }));
+    const candidates = toCandidates(splitExpenses || []);
 
     let flagged = 0;
     for (const returnTxn of p2pReturns) {

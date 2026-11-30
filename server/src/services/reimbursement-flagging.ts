@@ -15,9 +15,15 @@ interface SplitRow {
   is_my_share: boolean;
 }
 
-const toCandidates = (
-  rows: { id: string; merchant_name: string | null; date: string; splits: SplitRow[] | null }[],
-): SplitExpenseCandidate[] =>
+interface SplitExpenseRow {
+  id: string;
+  merchant_name: string | null;
+  date: string;
+  splits: SplitRow[] | null;
+}
+
+/** Shared by the live insert-time check and the `flag-duplicate-reimbursements` backfill route. */
+export const toCandidates = (rows: SplitExpenseRow[]): SplitExpenseCandidate[] =>
   rows.map((t) => ({
     id: t.id,
     merchant: t.merchant_name || '',
