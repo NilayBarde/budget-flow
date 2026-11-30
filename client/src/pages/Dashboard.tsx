@@ -1,5 +1,6 @@
+import { lazy, Suspense } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { Card, CardHeader, Spinner, Button, MonthSelector, CategoryPieChart, ErrorState } from '../components/ui';
+import { Card, CardHeader, Spinner, Button, MonthSelector, ErrorState } from '../components/ui';
 import { DashboardHero } from '../components/dashboard/DashboardHero';
 import { SyncHealthBanner } from '../components/dashboard/SyncHealthBanner';
 import { RecentActivity } from '../components/dashboard/RecentActivity';
@@ -8,6 +9,14 @@ import { LargeUnsplitTransactions } from '../components/dashboard/LargeUnsplitTr
 import { PendingVenmoSettlementsCard } from '../components/dashboard/PendingVenmoSettlementsCard';
 import { useMonthlyStats, useMonthNavigation, usePrefetchAdjacentMonths } from '../hooks';
 import { MONTHS } from '../utils/constants';
+
+// Dashboard is eagerly prefetched as the landing page (see App.tsx), so a direct, synchronous
+// import here would pull the ~107KB-gzipped recharts vendor chunk into that same critical path
+// just to draw one pie chart. Lazy-loading it lets the header, hero numbers, budget status and
+// recent activity become interactive immediately while this chunk loads in parallel.
+const CategoryPieChart = lazy(() =>
+  import('../components/ui/CategoryPieChart').then(m => ({ default: m.CategoryPieChart }))
+);
 
 export const Dashboard = () => {
   const { currentDate, handlePrevMonth, handleNextMonth } = useMonthNavigation();
@@ -88,10 +97,12 @@ export const Dashboard = () => {
                 ) : isLoading ? (
                   <Spinner />
                 ) : (
-                  <CategoryPieChart
-                    data={categoryData}
-                    emptyMessage="No spending data for this month"
-                  />
+                  <Suspense fallback={<Spinner />}>
+                    <CategoryPieChart
+                      data={categoryData}
+                      emptyMessage="No spending data for this month"
+                    />
+                  </Suspense>
                 )}
               </div>
             </Card>
