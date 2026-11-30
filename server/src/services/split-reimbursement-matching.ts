@@ -19,6 +19,17 @@ export interface P2PReturnTxn {
   date: string; // YYYY-MM-DD
 }
 
+export interface P2PReturnCandidate {
+  id: string;
+  amount: number; // absolute value of the return
+  date: string; // YYYY-MM-DD
+}
+
+export interface SplitExpenseTxn {
+  date: string; // YYYY-MM-DD
+  othersShare: number; // sum of |amount| across splits where is_my_share = false
+}
+
 const AMOUNT_TOLERANCE_ABS = 0.5;
 const AMOUNT_TOLERANCE_RATIO = 0.02;
 
@@ -59,6 +70,39 @@ export function findMatchingSplitExpense(
 
     const tolerance = Math.max(AMOUNT_TOLERANCE_ABS, candidate.othersShare * AMOUNT_TOLERANCE_RATIO);
     const amountDiff = Math.abs(candidate.othersShare - returnTxn.amount);
+    if (amountDiff > tolerance) continue;
+
+    const rank: [number, number] = [amountDiff, days];
+    if (!bestRank || isBetterMatch(rank, bestRank)) {
+      bestRank = rank;
+      best = candidate;
+    }
+  }
+
+  return best;
+}
+
+/**
+ * The reverse direction of `findMatchingSplitExpense`: given a split expense that was
+ * just created (so no P2P return existed yet when the expense first synced in), finds
+ * a P2P return that already arrived and plausibly reimburses it. Same amount tolerance
+ * and date-window rules, mirrored.
+ */
+export function findMatchingP2PReturn(
+  expense: SplitExpenseTxn,
+  candidates: P2PReturnCandidate[],
+): P2PReturnCandidate | null {
+  if (expense.othersShare <= 0) return null;
+
+  let best: P2PReturnCandidate | null = null;
+  let bestRank: [number, number] | null = null;
+  const tolerance = Math.max(AMOUNT_TOLERANCE_ABS, expense.othersShare * AMOUNT_TOLERANCE_RATIO);
+
+  for (const candidate of candidates) {
+    const days = dayDiff(expense.date, candidate.date);
+    if (days < 0 || days > MATCH_WINDOW_DAYS) continue;
+
+    const amountDiff = Math.abs(expense.othersShare - candidate.amount);
     if (amountDiff > tolerance) continue;
 
     const rank: [number, number] = [amountDiff, days];

@@ -5,6 +5,7 @@ import type { Transaction } from '../../types';
 import { formatCurrency, formatDate, formatAccountLabel } from '../../utils/formatters';
 import { getMyShareAmount } from '../../utils/my-share';
 import { Badge } from '../ui/Badge';
+import { useUpdateTransaction } from '../../hooks';
 
 interface TransactionRowProps {
   transaction: Transaction;
@@ -38,11 +39,27 @@ export const TransactionRow = ({ transaction, onEdit, onSplit, onDelete, isSelec
   const isReturn = transactionType === 'return';
   const isPossibleDuplicate = Boolean(transaction.possible_duplicate_of);
 
+  const updateTransaction = useUpdateTransaction();
+  const handleDismissDuplicate = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    updateTransaction.mutate({
+      id: transaction.id,
+      data: { possible_duplicate_of: null, possible_duplicate_dismissed: true },
+    });
+  }, [updateTransaction, transaction.id]);
+
   const possibleDuplicateBadge = isPossibleDuplicate && (
-    <Badge color="#f43f5e" size="sm">
-      <AlertCircle className="h-3 w-3 mr-1 inline" />
-      Possible duplicate
-    </Badge>
+    <button
+      type="button"
+      onClick={handleDismissDuplicate}
+      title="Not a duplicate — click to dismiss"
+      className="cursor-pointer"
+    >
+      <Badge color="#f43f5e" size="sm">
+        <AlertCircle className="h-3 w-3 mr-1 inline" />
+        Possible duplicate
+      </Badge>
+    </button>
   );
   
   const handleToggleMenu = useCallback(() => {

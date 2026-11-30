@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   findMatchingSplitExpense,
+  findMatchingP2PReturn,
   type SplitExpenseCandidate,
+  type P2PReturnCandidate,
 } from '../split-reimbursement-matching.js';
 
 const candidate = (
@@ -95,5 +97,57 @@ describe('findMatchingSplitExpense', () => {
 
   it('returns null with no candidates', () => {
     expect(findMatchingSplitExpense({ amount: 75, date: '2026-11-03' }, [])).toBeNull();
+  });
+});
+
+describe('findMatchingP2PReturn (reverse direction: expense split after the return already synced)', () => {
+  const returnCandidate = (overrides: Partial<P2PReturnCandidate> = {}): P2PReturnCandidate => ({
+    id: 'return-1',
+    amount: 75,
+    date: '2026-11-03',
+    ...overrides,
+  });
+
+  it('matches an existing return for a newly-split expense', () => {
+    const match = findMatchingP2PReturn(
+      { date: '2026-11-01', othersShare: 75 },
+      [returnCandidate()],
+    );
+    expect(match?.id).toBe('return-1');
+  });
+
+  it('does not match a return that precedes the expense date', () => {
+    const match = findMatchingP2PReturn(
+      { date: '2026-11-01', othersShare: 75 },
+      [returnCandidate({ date: '2026-10-30' })],
+    );
+    expect(match).toBeNull();
+  });
+
+  it('does not match outside the 30-day window', () => {
+    const match = findMatchingP2PReturn(
+      { date: '2026-11-01', othersShare: 75 },
+      [returnCandidate({ date: '2026-12-05' })],
+    );
+    expect(match).toBeNull();
+  });
+
+  it('does not match when othersShare is zero', () => {
+    const match = findMatchingP2PReturn(
+      { date: '2026-11-01', othersShare: 0 },
+      [returnCandidate()],
+    );
+    expect(match).toBeNull();
+  });
+
+  it('prefers the closer amount when multiple returns qualify', () => {
+    const match = findMatchingP2PReturn(
+      { date: '2026-11-01', othersShare: 75 },
+      [
+        returnCandidate({ id: 'far-amount', amount: 74 }),
+        returnCandidate({ id: 'exact-amount', amount: 75 }),
+      ],
+    );
+    expect(match?.id).toBe('exact-amount');
   });
 });

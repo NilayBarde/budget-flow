@@ -59,6 +59,7 @@ export interface Transaction {
   is_recurring: boolean;
   needs_review: boolean;  // Flag for transactions that need manual categorization
   possible_duplicate_of: string | null;  // ID of a split expense this P2P return might already reimburse
+  possible_duplicate_dismissed: boolean;  // User confirmed this isn't a duplicate; don't re-flag it
   pending: boolean;  // Transaction is pending (not yet posted)
   plaid_category: PlaidPFC | null;  // Plaid's personal_finance_category
   notes: string | null;

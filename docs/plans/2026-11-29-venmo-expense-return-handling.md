@@ -80,11 +80,12 @@ expense when, for some split expense within 30 days:
    tests, mocked Supabase client, same pattern as `merchant-mappings.test.ts`).
 3. **Schema**: `migrations/027_flag_possible_duplicate_reimbursements.sql`
    adds `transactions.possible_duplicate_of UUID REFERENCES transactions(id)
-   ON DELETE SET NULL` + a partial index. Deliberately separate from
-   `needs_review` (see "Scope decisions" above). Clearing it is just
-   `PATCH /transactions/:id { possible_duplicate_of: null }` — the existing
-   handler passes arbitrary fields through to the Supabase update, no new
-   endpoint needed for dismissal.
+   ON DELETE SET NULL` + a partial index, and
+   `possible_duplicate_dismissed BOOLEAN NOT NULL DEFAULT false`. Deliberately
+   separate from `needs_review` (see "Scope decisions" above). Dismissal is
+   `PATCH /transactions/:id { possible_duplicate_of: null,
+   possible_duplicate_dismissed: true }` — the existing handler passes
+   arbitrary fields through to the Supabase update, no new endpoint needed.
 4. **Wired into every transaction-insert path** that can produce a P2P
    `return`: `webhooks.ts` (ongoing sync), `accounts.ts` (manual refresh),
    `plaid.ts` (initial historical sync on linking), and `csv-import.ts`
@@ -103,6 +104,22 @@ expense when, for some split expense within 30 days:
    in `TransactionRow.tsx` alongside — but visually separate from — the
    amber "Review" badge.
 
+### Follow-ups resolved after self-review
+
+- **Dismissal tracking**: `possible_duplicate_dismissed` (added to migration
+  027) distinguishes "never evaluated" from "the user reviewed this and
+  confirmed it's not a duplicate." The backfill route and the reverse check
+  below both skip dismissed returns, so clearing a false positive sticks —
+  re-running the backfill doesn't re-flag it. Client: the "Possible
+  duplicate" badge in `TransactionRow.tsx` is now a button that dismisses on
+  click (`possible_duplicate_of: null, possible_duplicate_dismissed: true`).
+- **Order-dependence**: `findMatchingP2PReturn()` (pure, mirrors
+  `findMatchingSplitExpense()`) and `flagExistingReturnForNewSplit()`
+  (DB-aware) handle the reverse case — a user splits an expense *after* its
+  P2P reimbursement already synced in. Wired into both `POST /:id/splits`
+  and `POST /bulk/splits`, right after the split is created, so this is
+  caught live instead of only via a manual backfill re-run.
+
 ### Known limitations (accepted, not blocking)
 
 - **No automatic type change.** A match only sets `possible_duplicate_of`;
@@ -113,14 +130,11 @@ expense when, for some split expense within 30 days:
   as three separate $25 P2P payments, none individually matches the full
   `othersShare`, so none gets flagged. (Net totals are still correct in this
   case — they just don't trip the warning.)
-- **Order-dependent.** The match only runs when the P2P return is inserted.
-  If a user splits an expense *after* the P2P return already synced in, no
-  flag is retroactively created for that pair — the backfill route handles
-  this for bulk/historical cleanup, but there's no automatic re-check
-  triggered by creating a split after the fact. Re-run the backfill route
-  manually if this comes up.
 - **is_my_share split math itself is unchanged** — Phase 2 only adds a
   warning signal on top of it.
+- **Each P2P return/split triggers its own DB round-trip**, not batched.
+  Fine at this app's single-user scale; would need batching if that ever
+  changed.
 
 ## Phase 3 — Not built
 

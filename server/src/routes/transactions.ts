@@ -8,7 +8,7 @@ import { filterByTag } from '../services/transaction-filters.js';
 import { isP2PPaymentText, type TransactionType } from '../services/transaction-type.js';
 import { recurringUnmarkUpdate } from '../services/recurring-unmark.js';
 import { findMatchingSplitExpense } from '../services/split-reimbursement-matching.js';
-import { toCandidates } from '../services/reimbursement-flagging.js';
+import { toCandidates, flagExistingReturnForNewSplit } from '../services/reimbursement-flagging.js';
 
 const router = Router();
 
@@ -563,7 +563,7 @@ router.post('/bulk/splits', async (req, res) => {
     // Get all selected transactions
     const { data: transactions, error: fetchError } = await supabase
       .from('transactions')
-      .select('id, amount, is_split')
+      .select('id, amount, date, is_split')
       .in('id', transactionIds);
 
     if (fetchError) throw fetchError;
@@ -621,6 +621,12 @@ router.post('/bulk/splits', async (req, res) => {
         .update({ is_split: true })
         .eq('id', tx.id);
 
+      // The P2P reimbursement for this split might already have synced in before the
+      // split existed — check for it now instead of only at the return's insert time.
+      if (othersShare > 0) {
+        await flagExistingReturnForNewSplit(tx.id, othersShare, tx.date);
+      }
+
       splitCount++;
     }
 
@@ -638,10 +644,12 @@ router.post('/:id/splits', async (req, res) => {
     const { splits } = req.body;
 
     // Mark transaction as split
-    await supabase
+    const { data: transaction } = await supabase
       .from('transactions')
       .update({ is_split: true })
-      .eq('id', id);
+      .eq('id', id)
+      .select('date')
+      .single();
 
     const splitRecords = splits.map((s: { amount: number; description: string; is_my_share?: boolean }) => ({
       id: uuidv4(),
@@ -658,6 +666,16 @@ router.post('/:id/splits', async (req, res) => {
       .select();
 
     if (error) throw error;
+
+    // The P2P reimbursement for this split might already have synced in before the
+    // split existed — check for it now instead of only at the return's insert time.
+    if (transaction?.date) {
+      const othersShare = splitRecords
+        .filter((s: { is_my_share: boolean }) => !s.is_my_share)
+        .reduce((sum: number, s: { amount: number }) => sum + Math.abs(s.amount), 0);
+      await flagExistingReturnForNewSplit(id, othersShare, transaction.date);
+    }
+
     res.json(data);
   } catch (error) {
     console.error('Error creating splits:', error);
@@ -803,7 +821,8 @@ router.post('/flag-duplicate-reimbursements', async (req, res) => {
       .from('transactions')
       .select('id, merchant_name, original_description, amount, date')
       .eq('transaction_type', 'return')
-      .is('possible_duplicate_of', null);
+      .is('possible_duplicate_of', null)
+      .eq('possible_duplicate_dismissed', false);
     if (returnsError) throw returnsError;
 
     const p2pReturns = (returns || []).filter((t) =>
