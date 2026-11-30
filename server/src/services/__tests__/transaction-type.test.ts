@@ -139,6 +139,37 @@ describe('detectTransactionType', () => {
     it('does not treat BANK_FEES as a transfer', () => {
       expect(detectTransactionType(12, ['Monthly Service Fee'], { primary: 'BANK_FEES' })).toBe('expense');
     });
+  });
+
+  // ── isVenmo bypasses the PFC transfer check ─────────────────────────────
+
+  describe('isVenmo bypasses TRANSFER_IN/TRANSFER_OUT', () => {
+    it('an unmatched incoming Venmo payment is a return, not a transfer, when isVenmo is true', () => {
+      expect(
+        detectTransactionType(-25, ['Venmo'], { primary: 'TRANSFER_IN' }, undefined, true),
+      ).toBe('return');
+    });
+
+    it('an unmatched outgoing Venmo payment is an expense, not a transfer, when isVenmo is true', () => {
+      expect(
+        detectTransactionType(25, ['Venmo'], { primary: 'TRANSFER_OUT' }, undefined, true),
+      ).toBe('expense');
+    });
+
+    it('without isVenmo, the same payment still becomes a transfer (regression guard)', () => {
+      expect(detectTransactionType(-25, ['Venmo'], { primary: 'TRANSFER_IN' })).toBe('transfer');
+    });
+
+    it('isVenmo does not override an explicit text transfer pattern', () => {
+      expect(
+        detectTransactionType(50, ['Venmo Autopay'], { primary: 'TRANSFER_IN' }, undefined, true),
+      ).toBe('transfer');
+    });
+
+    it('isVenmo does not affect non-PFC detection paths (amount sign still applies)', () => {
+      expect(detectTransactionType(-25, ['Venmo'], null, undefined, true)).toBe('return');
+      expect(detectTransactionType(25, ['Venmo'], null, undefined, true)).toBe('expense');
+    });
 
     it('still types an INVESTMENT detailed category as investment when the primary is INCOME', () => {
       expect(

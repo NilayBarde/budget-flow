@@ -132,18 +132,20 @@ export const isVenmoAccount = (
  * Detect transaction type based on amount and patterns.
  *
  * Priority: transfers (bill-pay wording yields to a Plaid spending category) > betting sites > investments >
- * Plaid PFC > amount sign
+ * Plaid PFC (skipped for a Venmo account's own TRANSFER_IN/TRANSFER_OUT — see `isVenmo`) > amount sign
  *
  * @param amount - Transaction amount (positive = expense, negative = money in)
  * @param texts - Array of text strings to check against patterns (merchant name, full name, description, etc.)
  * @param plaidPFC - Optional Plaid personal finance category
  * @param accountType - Optional type of the account the transaction belongs to
+ * @param isVenmo - Optional: true when the transaction belongs to a linked Venmo account
  */
 export const detectTransactionType = (
   amount: number,
   texts: string[],
   plaidPFC?: PlaidPFC | null,
   accountType?: string | null,
+  isVenmo?: boolean,
 ): TransactionType => {
   const hasSpendingCategory = Boolean(
     plaidPFC?.primary && SPENDING_PFC_PRIMARY.includes(plaidPFC.primary),
@@ -184,7 +186,12 @@ export const detectTransactionType = (
     return 'investment';
   }
 
-  if (pfcPrimary && TRANSFER_PFC_PRIMARY_PATTERN.test(pfcPrimary)) return 'transfer';
+  // A Venmo account's ordinary P2P activity carries the same TRANSFER_IN/TRANSFER_OUT primary as
+  // an actual account-to-account transfer — Plaid can't tell them apart. Only a successful
+  // settlement match (venmo-settlement-reconciliation.ts) should make a Venmo transaction a
+  // `transfer`; letting this generic PFC check do it here would hide every *unmatched* Venmo
+  // payment from spend totals permanently, since nothing else re-detects its type afterward.
+  if (pfcPrimary && TRANSFER_PFC_PRIMARY_PATTERN.test(pfcPrimary) && !isVenmo) return 'transfer';
 
   if (pfcPrimary === 'INCOME') {
     // A credit card never receives income. Money arriving on one is the bank paying the

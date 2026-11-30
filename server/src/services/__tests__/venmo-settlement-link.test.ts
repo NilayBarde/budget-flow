@@ -153,6 +153,27 @@ describe('unlinkVenmoSettlement', () => {
     expect(state.transactions[0]).toMatchObject({ is_venmo_settlement: false, transaction_type: 'return' });
   });
 
+  it('reverts to a return, not a transfer, even though Plaid tags the row TRANSFER_IN (regression guard)', async () => {
+    // Before the isVenmo fix, re-detecting without isVenmo would immediately put this right back
+    // to 'transfer' via the generic PFC check, making unlink a no-op for any Venmo-tagged row.
+    state.transactions = [
+      {
+        id: 'venmo-txn',
+        amount: -25,
+        is_venmo_settlement: true,
+        transaction_type: 'transfer',
+        merchant_name: 'Venmo',
+        original_description: 'Venmo payment',
+        plaid_category: { primary: 'TRANSFER_IN' },
+      },
+    ];
+    state.settlements = [{ id: 's1', split_id: 'split-1', venmo_transaction_id: 'venmo-txn', amount: 25 }];
+
+    await unlinkVenmoSettlement('venmo-txn');
+
+    expect(state.transactions[0]).toMatchObject({ transaction_type: 'return', is_venmo_settlement: false });
+  });
+
   it('flags the reverted transaction for review, since the match cleared its category', async () => {
     state.transactions = [
       { id: 'venmo-txn', amount: -25, is_venmo_settlement: true, transaction_type: 'transfer', category_id: null, needs_review: false, merchant_name: 'Venmo', original_description: null, plaid_category: null },

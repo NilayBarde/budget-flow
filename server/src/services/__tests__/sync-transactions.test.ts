@@ -276,6 +276,19 @@ describe('buildNewTransactionRow', () => {
     expect(row.needs_review).toBe(false);
   });
 
+  it('an unmatched Venmo payment is a return/expense, not a transfer, when isVenmo is passed through', () => {
+    const incoming = tx({
+      amount: -25,
+      merchant_name: 'Venmo',
+      name: 'Venmo payment',
+      original_description: 'Venmo payment',
+      personal_finance_category: { primary: 'TRANSFER_IN' },
+    });
+    expect(newRow(incoming, { isVenmo: true }).transaction_type).toBe('return');
+    // Regression guard: without isVenmo it still becomes a transfer.
+    expect(newRow(incoming, { isVenmo: false }).transaction_type).toBe('transfer');
+  });
+
   it('types an INCOME tagged inflow on a credit card as a transfer, using the account type', () => {
     const payment = tx({
       amount: -2497.49,
@@ -358,6 +371,18 @@ describe('buildTransactionUpdate', () => {
 
   it('treats a missing existing row as not customized', () => {
     expect(update(tx(), { existing: null }).merchant_display_name).toBe('Starbucks');
+  });
+
+  it('re-detects an unmatched Venmo payment as a return, not a transfer, when isVenmo is passed through', () => {
+    const incoming = tx({
+      amount: -25,
+      merchant_name: 'Venmo',
+      name: 'Venmo payment',
+      original_description: 'Venmo payment',
+      personal_finance_category: { primary: 'TRANSFER_IN' },
+    });
+    expect(update(incoming, { isVenmo: true }).transaction_type).toBe('return');
+    expect(update(incoming, { isVenmo: false }).transaction_type).toBe('transfer');
   });
 });
 
@@ -558,6 +583,39 @@ describe('applySyncResult', () => {
     ]);
     expect(inserts[0].id).toEqual(expect.any(String));
     expect(counts).toMatchObject({ added: 2, modified: 0, removed: 0, reattributed: 0, skipped: 0 });
+  });
+
+  it('inserts an unmatched Venmo payment as a return, not a transfer, when its account is in venmoAccountIds', async () => {
+    const venmoTx = tx({
+      transaction_id: 'v1',
+      amount: -25,
+      merchant_name: 'Venmo',
+      name: 'Venmo payment',
+      original_description: 'Venmo payment',
+      personal_finance_category: { primary: 'TRANSFER_IN' },
+    });
+
+    const counts = await apply(emptySync({ added: [venmoTx] }), { venmoAccountIds: new Set(['acct-1']) });
+
+    const [insert] = opsOf('transactions', 'insert').map(o => o.payload as Record<string, unknown>);
+    expect(insert.transaction_type).toBe('return');
+    expect(counts).toMatchObject({ added: 1 });
+  });
+
+  it('still inserts an unmatched Venmo-like payment as a transfer when the account is not in venmoAccountIds', async () => {
+    const venmoTx = tx({
+      transaction_id: 'v2',
+      amount: -25,
+      merchant_name: 'Venmo',
+      name: 'Venmo payment',
+      original_description: 'Venmo payment',
+      personal_finance_category: { primary: 'TRANSFER_IN' },
+    });
+
+    await apply(emptySync({ added: [venmoTx] }));
+
+    const [insert] = opsOf('transactions', 'insert').map(o => o.payload as Record<string, unknown>);
+    expect(insert.transaction_type).toBe('transfer');
   });
 
   it('does not insert a transaction twice, and moves it when it was filed under the wrong account', async () => {
