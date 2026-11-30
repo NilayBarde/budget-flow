@@ -15,6 +15,7 @@
 import { supabase } from '../db/supabase.js';
 import { fetchAllRows } from '../utils/paginate.js';
 import { planCategoryBackfill, type BackfillRow } from '../services/category-backfill.js';
+import { venmoAccountIdsFrom } from '../services/transaction-type.js';
 
 const APPLY = process.argv.includes('--apply');
 // 50 ids keep the request URL well under the limit gateways in front of PostgREST enforce (200 ids is about 7.5 KB).
@@ -25,7 +26,7 @@ const loadRows = () =>
     (from, to) =>
       supabase
         .from('transactions')
-        .select('id, merchant_name, merchant_display_name, transaction_type, category_id, plaid_category, original_description')
+        .select('id, account_id, merchant_name, merchant_display_name, transaction_type, category_id, plaid_category, original_description')
         .order('date')
         .order('id')
         .range(from, to) as never,
@@ -44,8 +45,12 @@ const main = async () => {
     (mappings ?? []).filter(m => m.default_category_id).map(m => [m.original_name.trim().toLowerCase(), m.default_category_id as string]),
   );
 
+  const { data: accounts, error: accountsError } = await supabase.from('accounts').select('id, institution_name, account_name');
+  if (accountsError) throw accountsError;
+  const noteKeywordAccountIds = venmoAccountIdsFrom(accounts ?? []);
+
   const rows = await loadRows();
-  const plan = planCategoryBackfill({ rows, ruleCategoryByMerchant, categoryIdByName });
+  const plan = planCategoryBackfill({ rows, ruleCategoryByMerchant, categoryIdByName, noteKeywordAccountIds });
 
   const blank = rows.filter(r => (r.transaction_type === 'expense' || r.transaction_type === 'return') && !r.category_id);
   console.log(`${blank.length} expenses and returns have no category.`);

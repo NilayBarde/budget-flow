@@ -3,8 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { CheckSquare, X, Copy } from 'lucide-react';
 import { TransactionList, TransactionFilters, EditTransactionModal, SplitTransactionModal, BulkSplitModal, BulkActionBar, DuplicateReviewModal } from '../components/transactions';
 import { Button, ErrorState } from '../components/ui';
-import { useTransactions, useAccounts, useCategories, useTags, useBulkAddTagToTransactions, useDeleteTransaction, useBulkDeleteTransactions, useExpectedIncome, useDebouncedValue, usePrefetchAdjacentMonths, useMonthNavigation, usePendingVenmoSettlements } from '../hooks';
-import type { Transaction, TransactionFilters as Filters, TransactionType } from '../types';
+import { useTransactions, useAccounts, useCategories, useTags, useBulkAddTagToTransactions, useBulkSetCategory, useDeleteTransaction, useBulkDeleteTransactions, useExpectedIncome, useDebouncedValue, usePrefetchAdjacentMonths, useMonthNavigation, usePendingVenmoSettlements } from '../hooks';
+import type { Category, Transaction, TransactionFilters as Filters, TransactionType } from '../types';
 import { computeTransactionTotals, filterByType } from '../utils/transactionTotals';
 import { monthFromSearchParams } from '../utils/month';
 import { sortTransactions, filterByAmountRange, type TransactionSortOption } from '../utils/transactionSort';
@@ -61,6 +61,7 @@ export const Transactions = () => {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [addedTagIds, setAddedTagIds] = useState<Set<string>>(new Set());
+  const [appliedCategory, setAppliedCategory] = useState<Category | null>(null);
   const [showBulkSplitModal, setShowBulkSplitModal] = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
 
@@ -100,6 +101,7 @@ export const Transactions = () => {
   const { data: categories = [] } = useCategories();
   const { data: tags = [] } = useTags();
   const bulkAddTag = useBulkAddTagToTransactions();
+  const bulkSetCategory = useBulkSetCategory();
   const deleteTransactionMutation = useDeleteTransaction();
   const bulkDeleteMutation = useBulkDeleteTransactions();
   const { expectedIncome } = useExpectedIncome();
@@ -140,6 +142,7 @@ export const Transactions = () => {
     await bulkDeleteMutation.mutateAsync(Array.from(selectedIds));
     setSelectedIds(new Set());
     setAddedTagIds(new Set());
+    setAppliedCategory(null);
     setSelectionMode(false);
   }, [selectedIds, bulkDeleteMutation]);
 
@@ -156,6 +159,7 @@ export const Transactions = () => {
       if (prev) {
         setSelectedIds(new Set());
         setAddedTagIds(new Set());
+        setAppliedCategory(null);
       }
       return !prev;
     });
@@ -177,15 +181,28 @@ export const Transactions = () => {
     setAddedTagIds(prev => new Set([...prev, tagId]));
   }, [selectedIds, bulkAddTag]);
 
+  const handleBulkSetCategory = useCallback(async (categoryId: string) => {
+    if (selectedIds.size === 0) return;
+
+    await bulkSetCategory.mutateAsync({
+      transactionIds: Array.from(selectedIds),
+      categoryId,
+    });
+
+    setAppliedCategory(categories.find(c => c.id === categoryId) ?? null);
+  }, [selectedIds, bulkSetCategory, categories]);
+
   const handleBulkDone = useCallback(() => {
     setSelectedIds(new Set());
     setAddedTagIds(new Set());
+    setAppliedCategory(null);
     setSelectionMode(false);
   }, []);
 
   const handleCancelSelection = useCallback(() => {
     setSelectedIds(new Set());
     setAddedTagIds(new Set());
+    setAppliedCategory(null);
     setSelectionMode(false);
   }, []);
 
@@ -198,6 +215,7 @@ export const Transactions = () => {
     // Exit selection mode after splitting
     setSelectedIds(new Set());
     setAddedTagIds(new Set());
+    setAppliedCategory(null);
     setSelectionMode(false);
   }, []);
 
@@ -347,14 +365,18 @@ export const Transactions = () => {
         <BulkActionBar
           selectedCount={selectedIds.size}
           tags={tags}
+          categories={categories}
           onAddTag={handleBulkAddTag}
+          onSetCategory={handleBulkSetCategory}
           onSplit={handleBulkSplit}
           onDelete={handleBulkDelete}
           onDone={handleBulkDone}
           onCancel={handleCancelSelection}
           isLoading={bulkAddTag.isPending}
+          isSettingCategory={bulkSetCategory.isPending}
           isDeleting={bulkDeleteMutation.isPending}
           addedTagIds={addedTagIds}
+          appliedCategory={appliedCategory}
         />
       )}
 

@@ -47,6 +47,21 @@ export const useUpdateTransaction = () => {
   });
 };
 
+export const useBulkSetCategory = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ transactionIds, categoryId }: { transactionIds: string[]; categoryId: string }) =>
+      api.bulkSetCategory(transactionIds, categoryId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['stats'] });
+      queryClient.invalidateQueries({ queryKey: ['insights'] });
+      queryClient.invalidateQueries({ queryKey: ['budget-goals'] });
+    },
+  });
+};
+
 export const useDeleteTransaction = () => {
   const queryClient = useQueryClient();
 

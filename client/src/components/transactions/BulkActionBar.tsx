@@ -1,36 +1,57 @@
 import { useState, useCallback } from 'react';
-import { X, Tag, Check, Split, Trash2 } from 'lucide-react';
+import { X, Tag, Check, Split, Trash2, FolderOpen } from 'lucide-react';
 import clsx from 'clsx';
-import type { Tag as TagType } from '../../types';
+import type { Tag as TagType, Category } from '../../types';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui';
 
 interface BulkActionBarProps {
   selectedCount: number;
   tags: TagType[];
+  categories: Category[];
   onAddTag: (tagId: string) => void;
+  onSetCategory: (categoryId: string) => void;
   onSplit: () => void;
   onDelete: () => void;
   onDone: () => void;
   onCancel: () => void;
   isLoading?: boolean;
+  isSettingCategory?: boolean;
   isDeleting?: boolean;
   addedTagIds?: Set<string>;
+  /** The category just applied, so the button can confirm what happened instead of just closing. */
+  appliedCategory?: Category | null;
 }
+
+// Pure (no component state), so it lives outside the component body.
+const summarizeBulkProgress = (appliedCategory: Category | null, addedTagCount: number): string => {
+  const parts = [
+    appliedCategory && `category set to ${appliedCategory.name}`,
+    addedTagCount > 0 && `${addedTagCount} tag${addedTagCount !== 1 ? 's' : ''} added`,
+  ].filter((part): part is string => Boolean(part));
+  if (parts.length === 0) return 'Choose tags or a category';
+  const summary = parts.join(', ');
+  return summary.charAt(0).toUpperCase() + summary.slice(1);
+};
 
 export const BulkActionBar = ({ 
   selectedCount, 
   tags, 
+  categories,
   onAddTag,
+  onSetCategory,
   onSplit,
   onDelete,
   onDone,
   onCancel,
   isLoading = false,
+  isSettingCategory = false,
   isDeleting = false,
   addedTagIds = new Set(),
+  appliedCategory = null,
 }: BulkActionBarProps) => {
   const [showTagPicker, setShowTagPicker] = useState(false);
+  const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const handleTagSelect = useCallback((tagId: string) => {
@@ -40,6 +61,15 @@ export const BulkActionBar = ({
 
   const toggleTagPicker = useCallback(() => {
     setShowTagPicker(prev => !prev);
+  }, []);
+
+  const handleCategorySelect = useCallback((categoryId: string) => {
+    onSetCategory(categoryId);
+    setShowCategoryPicker(false);
+  }, [onSetCategory]);
+
+  const toggleCategoryPicker = useCallback(() => {
+    setShowCategoryPicker(prev => !prev);
   }, []);
 
   // Get tags that have been added
@@ -60,9 +90,7 @@ export const BulkActionBar = ({
                 {selectedCount} transaction{selectedCount !== 1 ? 's' : ''} selected
               </div>
               <div className="text-sm text-slate-400">
-                {addedTags.length > 0 
-                  ? `${addedTags.length} tag${addedTags.length !== 1 ? 's' : ''} added`
-                  : 'Choose tags to add'}
+                {summarizeBulkProgress(appliedCategory, addedTags.length)}
               </div>
             </div>
           </div>
@@ -77,9 +105,15 @@ export const BulkActionBar = ({
           </button>
         </div>
 
-        {/* Added tags display */}
-        {addedTags.length > 0 && (
+        {/* Added tags / applied category display */}
+        {(addedTags.length > 0 || appliedCategory) && (
           <div className="mt-3 flex flex-wrap gap-1.5">
+            {appliedCategory && (
+              <Badge color={appliedCategory.color} size="sm">
+                <Check className="h-3 w-3 mr-1" />
+                {appliedCategory.name}
+              </Badge>
+            )}
             {addedTags.map(tag => (
               <Badge key={tag.id} color={tag.color} size="sm">
                 <Check className="h-3 w-3 mr-1" />
@@ -151,6 +185,48 @@ export const BulkActionBar = ({
             )}
           </div>
 
+          {/* Set Category Button */}
+          <div className="relative">
+            <button
+              onClick={toggleCategoryPicker}
+              disabled={isSettingCategory}
+              className={clsx(
+                "flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors",
+                showCategoryPicker
+                  ? "bg-accent-500 text-white"
+                  : "bg-midnight-700 text-slate-200 hover:bg-midnight-600",
+                isSettingCategory && "opacity-50 cursor-not-allowed"
+              )}
+            >
+              <FolderOpen className="h-4 w-4" />
+              {isSettingCategory ? 'Setting...' : 'Set Category'}
+            </button>
+
+            {/* Category picker dropdown */}
+            {showCategoryPicker && !isSettingCategory && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setShowCategoryPicker(false)} />
+                <div className="absolute bottom-full mb-2 left-0 w-56 bg-midnight-700 border border-midnight-600 rounded-lg shadow-xl z-20 py-2 max-h-64 overflow-y-auto">
+                  {categories.length === 0 ? (
+                    <div className="px-3 py-2 text-sm text-slate-400">No categories available.</div>
+                  ) : (
+                    categories.map(category => (
+                      <button
+                        key={category.id}
+                        onClick={() => handleCategorySelect(category.id)}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-200 hover:bg-midnight-600 transition-colors"
+                      >
+                        <Badge color={category.color} size="sm">
+                          {category.name}
+                        </Badge>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
           {/* Delete Button */}
           {confirmDelete ? (
             <div className="flex items-center gap-2">
@@ -189,8 +265,8 @@ export const BulkActionBar = ({
             </button>
           )}
 
-          {/* Done button - shown when tags have been added */}
-          {addedTags.length > 0 && (
+          {/* Done button - shown when tags have been added or a category was set */}
+          {(addedTags.length > 0 || appliedCategory) && (
             <Button onClick={onDone} className="ml-auto">
               Done
             </Button>

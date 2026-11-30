@@ -174,6 +174,38 @@ const PLAID_PRIMARY_MAP: Record<string, string> = {
 };
 
 // Plaid Personal Finance Category type
+// Keyword fallback for text Plaid's category can't help with — mainly P2P note text (Venmo/Zelle/Cash
+// App), where the "merchant" is just a person's name and Plaid's PFC is OTHER or a transfer primary.
+// Checked in order; first match wins, so a more specific term is listed before a broader one. Derived
+// from the actual frequency of real uncategorized notes in this user's data (see the 2026-11-29 session):
+// "electric"/"wifi" (utility bill splits) and "bar"/"drinks"/"dinner" (food) are by far the most common.
+const NOTE_KEYWORD_PATTERNS: readonly [RegExp, string][] = [
+  [/\bcoffee\b/i, 'Coffee'],
+  [/\b(bars?|drinks?)\b/i, 'Bars'],
+  [/\b(dinner|lunch|brunch|breakfast|pizza|sushi|ramen|tacos?)\b/i, 'Dining'],
+  [/\brent\b/i, 'Housing'],
+  [/\b(electric(?:ity)?|wifi|internet|utilit\w*|\bgas\b)\b/i, 'Utilities'],
+  [/\b(ticket|tickets|concert|movie|show)\b/i, 'Entertainment'],
+  [/\b(uber|lyft|taxi|cab|train|subway)\b/i, 'Transportation'],
+  [/\b(flight|hotel|airbnb)\b/i, 'Travel'],
+  [/\bgroceries?\b/i, 'Groceries'],
+];
+
+// "Jan pho + Thai Boston minus air train" means the train cost is EXCLUDED, not that this note is
+// about a train — a keyword match can't tell "X minus Y" apart from "X and Y", so when a note
+// contains one of these qualifiers it's safer to not guess at all than to risk filing a food
+// reimbursement under Transportation because of the one item explicitly carved out of it.
+const NEGATION_PATTERN = /\b(minus|without|excluding|except|not including)\b/i;
+
+/** A category name for text matching one of `NOTE_KEYWORD_PATTERNS`, or null for no (or an unsafe) match. */
+export const categorizeByNoteKeywords = (text: string | null | undefined): string | null => {
+  if (!text || NEGATION_PATTERN.test(text)) return null;
+  for (const [pattern, category] of NOTE_KEYWORD_PATTERNS) {
+    if (pattern.test(text)) return category;
+  }
+  return null;
+};
+
 export interface PlaidPFC {
   primary?: string;
   detailed?: string;
