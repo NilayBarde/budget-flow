@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectTransactionType, isVenmoAccount } from '../transaction-type.js';
+import { detectTransactionType, isVenmoAccount, venmoAccountIdsFrom } from '../transaction-type.js';
 
 describe('detectTransactionType', () => {
   // ── Transfer detection via text patterns ──────────────────────────────
@@ -138,6 +138,37 @@ describe('detectTransactionType', () => {
 
     it('does not treat BANK_FEES as a transfer', () => {
       expect(detectTransactionType(12, ['Monthly Service Fee'], { primary: 'BANK_FEES' })).toBe('expense');
+    });
+  });
+
+  // ── isVenmo bypasses the PFC transfer check ─────────────────────────────
+
+  describe('isVenmo bypasses TRANSFER_IN/TRANSFER_OUT', () => {
+    it('an unmatched incoming Venmo payment is a return, not a transfer, when isVenmo is true', () => {
+      expect(
+        detectTransactionType(-25, ['Venmo'], { primary: 'TRANSFER_IN' }, undefined, true),
+      ).toBe('return');
+    });
+
+    it('an unmatched outgoing Venmo payment is an expense, not a transfer, when isVenmo is true', () => {
+      expect(
+        detectTransactionType(25, ['Venmo'], { primary: 'TRANSFER_OUT' }, undefined, true),
+      ).toBe('expense');
+    });
+
+    it('without isVenmo, the same payment still becomes a transfer (regression guard)', () => {
+      expect(detectTransactionType(-25, ['Venmo'], { primary: 'TRANSFER_IN' })).toBe('transfer');
+    });
+
+    it('isVenmo does not override an explicit text transfer pattern', () => {
+      expect(
+        detectTransactionType(50, ['Venmo Autopay'], { primary: 'TRANSFER_IN' }, undefined, true),
+      ).toBe('transfer');
+    });
+
+    it('isVenmo does not affect non-PFC detection paths (amount sign still applies)', () => {
+      expect(detectTransactionType(-25, ['Venmo'], null, undefined, true)).toBe('return');
+      expect(detectTransactionType(25, ['Venmo'], null, undefined, true)).toBe('expense');
     });
 
     it('still types an INVESTMENT detailed category as investment when the primary is INCOME', () => {
@@ -468,5 +499,24 @@ describe('isVenmoAccount', () => {
 
   it('does not match when both names are null', () => {
     expect(isVenmoAccount(null, null)).toBe(false);
+  });
+});
+
+describe('venmoAccountIdsFrom', () => {
+  it('returns the ids of only the accounts isVenmoAccount matches', () => {
+    const ids = venmoAccountIdsFrom([
+      { id: 'a1', institution_name: 'Venmo', account_name: 'Personal Profile' },
+      { id: 'a2', institution_name: 'Chase', account_name: 'Checking' },
+      { id: 'a3', institution_name: 'Chase', account_name: 'My Venmo Balance' },
+    ]);
+    expect(ids).toEqual(new Set(['a1', 'a3']));
+  });
+
+  it('returns an empty set when there is no Venmo account', () => {
+    expect(venmoAccountIdsFrom([{ id: 'a1', institution_name: 'Chase', account_name: 'Checking' }])).toEqual(new Set());
+  });
+
+  it('returns an empty set for an empty list', () => {
+    expect(venmoAccountIdsFrom([])).toEqual(new Set());
   });
 });

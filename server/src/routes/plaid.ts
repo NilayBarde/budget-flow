@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { supabase } from '../db/supabase.js';
 import * as plaidService from '../services/plaid.js';
 import { applySyncResult } from '../services/sync-transactions.js';
+import { venmoAccountIdsFrom } from '../services/transaction-type.js';
 import { redactError } from '../services/plaid-errors.js';
 import { recordSyncFailure } from '../services/sync-error.js';
 import { toPublicAccount } from '../services/account-redaction.js';
@@ -156,7 +157,7 @@ router.post('/exchange-token', asyncHandler(async (req, res) => {
 
     const institutionName = metadata?.institution?.name || 'Unknown';
     const plaidAccounts = accountsResponse.accounts;
-    const createdAccounts: Array<{ id: string; plaid_account_id: string; account_type: string }> = [];
+    const createdAccounts: Array<{ id: string; plaid_account_id: string; account_type: string; account_name: string }> = [];
 
     console.log(`Found ${plaidAccounts.length} accounts from ${institutionName}`);
 
@@ -226,6 +227,7 @@ router.post('/exchange-token', asyncHandler(async (req, res) => {
           id: existingId,
           plaid_account_id: plaidAccount.account_id,
           account_type: plaidAccount.subtype || plaidAccount.type || 'unknown',
+          account_name: plaidAccount.name || 'Account',
         });
       } else {
         // New account — create it
@@ -255,6 +257,7 @@ router.post('/exchange-token', asyncHandler(async (req, res) => {
           id: accountId,
           plaid_account_id: plaidAccount.account_id,
           account_type: account.account_type,
+          account_name: account.account_name,
         });
       }
     }
@@ -282,6 +285,9 @@ router.post('/exchange-token', asyncHandler(async (req, res) => {
     // Create a map of Plaid account IDs to our account IDs
     const accountIdMap = new Map(createdAccounts.map(a => [a.plaid_account_id, a.id]));
     const accountTypeById = new Map(createdAccounts.map(a => [a.id, a.account_type]));
+    const venmoAccountIds = venmoAccountIdsFrom(
+      createdAccounts.map(a => ({ id: a.id, institution_name: institutionName, account_name: a.account_name })),
+    );
 
     try {
       const syncResult = await plaidService.syncTransactions(accessToken, null);
@@ -293,6 +299,7 @@ router.post('/exchange-token', asyncHandler(async (req, res) => {
         syncResult,
         resolveAccountId: plaidAccountId => accountIdMap.get(plaidAccountId),
         accountTypeById,
+        venmoAccountIds,
         historicalComplete: syncResult.transactionsUpdateStatus === 'HISTORICAL_UPDATE_COMPLETE',
         reconcileSinceDate: null,
       });

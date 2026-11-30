@@ -3,6 +3,7 @@ import { supabase } from '../db/supabase.js';
 import * as plaidService from '../services/plaid.js';
 import { buildAccountResolver } from '../services/sync-attribution.js';
 import { applySyncResult } from '../services/sync-transactions.js';
+import { venmoAccountIdsFrom } from '../services/transaction-type.js';
 import { redactError } from '../services/plaid-errors.js';
 import { recordSyncFailure } from '../services/sync-error.js';
 
@@ -23,6 +24,8 @@ interface ItemAccount {
   plaid_cursor: string | null;
   plaid_account_id: string | null;
   account_type?: string | null;
+  institution_name?: string | null;
+  account_name?: string | null;
 }
 
 // Sync an item from its stored cursor and save the result. An item can hold several accounts
@@ -39,6 +42,7 @@ const syncItem = async (itemAccounts: ItemAccount[], historicalComplete = false)
       syncResult,
       resolveAccountId,
       accountTypeById: new Map(itemAccounts.map(a => [a.id, a.account_type])),
+      venmoAccountIds: venmoAccountIdsFrom(itemAccounts),
       historicalComplete,
     });
   } catch (error) {

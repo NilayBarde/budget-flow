@@ -91,10 +91,16 @@ const loadVenmoTransaction = async (venmoTransactionId: string): Promise<VenmoTr
  * heal pass so both reset a payment the same way.
  */
 const revertSettlementType = async (txn: VenmoTransactionRow): Promise<void> => {
+  // isVenmo: true — a row only ever reaches here because it was flagged `is_venmo_settlement`,
+  // which only happens to a transaction inside a linked Venmo account. Without this, reverting
+  // would re-trigger the exact bug this fixes: Plaid's TRANSFER_IN/TRANSFER_OUT PFC would
+  // immediately reclassify it back to `transfer` instead of falling through to amount sign.
   const revertedType = detectTransactionType(
     txn.amount,
     [txn.merchant_name ?? '', txn.original_description ?? ''],
     txn.plaid_category,
+    undefined,
+    true,
   );
   const { error } = await supabase
     .from('transactions')

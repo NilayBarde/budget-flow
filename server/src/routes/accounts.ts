@@ -3,6 +3,7 @@ import { supabase } from '../db/supabase.js';
 import * as plaidService from '../services/plaid.js';
 import { buildAccountResolver } from '../services/sync-attribution.js';
 import { applySyncResult } from '../services/sync-transactions.js';
+import { venmoAccountIdsFrom } from '../services/transaction-type.js';
 import { getPlaidErrorCode, needsReconnect, redactError } from '../services/plaid-errors.js';
 import { recordSyncFailure } from '../services/sync-error.js';
 import { removeItemIfUnused } from '../services/plaid-items.js';
@@ -230,7 +231,7 @@ router.post('/:id/sync', async (req, res) => {
     // transaction is attributed to the right local row rather than to the row that triggered sync.
     const { data: itemAccounts } = await supabase
       .from('accounts')
-      .select('id, plaid_account_id, account_type')
+      .select('id, plaid_account_id, account_type, institution_name, account_name')
       .eq('plaid_item_id', account.plaid_item_id);
 
     // Balance is per account, unlike the cursor, so it is saved here. It goes first: it is already
@@ -246,6 +247,7 @@ router.post('/:id/sync', async (req, res) => {
       syncResult,
       resolveAccountId: buildAccountResolver(itemAccounts || [], id),
       accountTypeById: new Map((itemAccounts || []).map(a => [a.id, a.account_type])),
+      venmoAccountIds: venmoAccountIdsFrom(itemAccounts || []),
       historicalComplete,
     });
 

@@ -22,6 +22,7 @@ const UNIQUE_VIOLATION = '23505'; // the row already exists (plaid_transaction_i
 interface NewRowContext {
   accountId: string;
   accountType?: string | null;
+  isVenmo?: boolean;
   mapping: MerchantMapping | undefined;
   categoryMap: Map<string, string>;
 }
@@ -32,10 +33,10 @@ interface NewRowContext {
  * Category priority for expenses and returns: the user's merchant rule, then Plaid's category.
  * Income and investments get the matching built in category, and a transfer gets none.
  */
-export const buildNewTransactionRow = (tx: PlaidTransaction, { accountId, accountType, mapping, categoryMap }: NewRowContext) => {
+export const buildNewTransactionRow = (tx: PlaidTransaction, { accountId, accountType, isVenmo, mapping, categoryMap }: NewRowContext) => {
   const plaidPFC = tx.personal_finance_category as PlaidPFC | undefined;
   const texts = [tx.merchant_name || '', tx.name || '', tx.original_description || ''];
-  const transactionType = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType), mapping);
+  const transactionType = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping);
 
   let categoryId: string | null = null;
   let needsReview = false;
@@ -79,6 +80,7 @@ export const buildNewTransactionRow = (tx: PlaidTransaction, { accountId, accoun
 interface UpdateContext {
   accountId: string;
   accountType?: string | null;
+  isVenmo?: boolean;
   mapping: MerchantMapping | undefined;
   /** True when the user set this row's type by hand, or it is a matched Venmo settlement, so it must not be re-detected. */
   typeLocked: boolean;
@@ -101,7 +103,7 @@ interface UpdateContext {
  * The fields to refresh on a transaction Plaid reports as modified. It keeps what the user set:
  * a hand typed type is never overwritten, and a customized display name is left alone.
  */
-export const buildTransactionUpdate = (tx: PlaidTransaction, { accountId, accountType, mapping, typeLocked, categoryMap, existing }: UpdateContext) => {
+export const buildTransactionUpdate = (tx: PlaidTransaction, { accountId, accountType, isVenmo, mapping, typeLocked, categoryMap, existing }: UpdateContext) => {
   const plaidPFC = tx.personal_finance_category as PlaidPFC | undefined;
   const texts = [tx.merchant_name || '', tx.name || '', tx.original_description || ''];
   const merchantName = tx.merchant_name || tx.name;
@@ -116,7 +118,7 @@ export const buildTransactionUpdate = (tx: PlaidTransaction, { accountId, accoun
   };
 
   if (!typeLocked) {
-    update.transaction_type = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType), mapping);
+    update.transaction_type = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping);
   }
 
   // merchant_display_name is user editable and wins in the UI, so only refresh it while it still
@@ -249,6 +251,8 @@ interface ApplySyncOptions {
   /** Maps a Plaid account id to our account row id. Returning undefined skips the transaction. */
   resolveAccountId: (plaidAccountId: string) => string | undefined;
   accountTypeById: Map<string, string | null | undefined>;
+  /** Local account ids whose institution/account name says Venmo (see `isVenmoAccount`). */
+  venmoAccountIds?: ReadonlySet<string>;
   /** True once Plaid says the whole history has been delivered. */
   historicalComplete?: boolean;
   /** How far back to pair card payments after the sync. null scans all history (a first link). */
@@ -266,6 +270,7 @@ export const applySyncResult = async ({
   syncResult,
   resolveAccountId,
   accountTypeById,
+  venmoAccountIds = new Set(),
   historicalComplete = false,
   reconcileSinceDate,
 }: ApplySyncOptions): Promise<SyncCounts> => {
@@ -358,6 +363,7 @@ export const applySyncResult = async ({
       ...buildNewTransactionRow(tx, {
         accountId,
         accountType: accountTypeById.get(accountId),
+        isVenmo: venmoAccountIds.has(accountId),
         mapping: mappings.find(tx.merchant_name, tx.name),
         categoryMap,
       }),
@@ -408,6 +414,7 @@ export const applySyncResult = async ({
     const update = buildTransactionUpdate(tx, {
       accountId,
       accountType: accountTypeById.get(accountId),
+      isVenmo: venmoAccountIds.has(accountId),
       // A rule is learned under the name stored when the user made it, so look for that too: Plaid can
       // rename a merchant in the same change that modifies the transaction.
       mapping: mappings.find(tx.merchant_name, tx.name, existing?.merchant_name),
