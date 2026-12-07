@@ -1,5 +1,6 @@
 import { supabase } from '../db/supabase.js';
 import { findTransferPairs, type PairingRow, type TransferPair } from './card-payment-pairing.js';
+import { clearPartner } from './transfer-pairs.js';
 import type { PlaidPFC } from './categorizer.js';
 import { loadMerchantMappings } from './merchant-mappings.js';
 import { detectTransactionType, isCashAccount, isCreditCardAccount, isVenmoAccount, type TransactionType, type TypeSource } from './transaction-type.js';
@@ -22,6 +23,7 @@ interface TransactionRow {
   type_manually_set: boolean | null;
   plaid_category: { primary?: string | null; detailed?: string | null } | null;
   paired_transaction_id?: string | null;
+  type_source?: string | null;
 }
 
 export interface PairedTransaction {
@@ -58,7 +60,7 @@ const loadTransactions = async (
   for (let from = 0; ; from += PAGE_SIZE) {
     let query = supabase
       .from('transactions')
-      .select('id, account_id, amount, date, merchant_name, original_description, transaction_type, type_manually_set, plaid_category, paired_transaction_id')
+      .select('id, account_id, amount, date, merchant_name, original_description, transaction_type, type_manually_set, type_source, plaid_category, paired_transaction_id')
       // id breaks date ties so pages never skip or repeat a row
       .order('date', { ascending: false })
       .order('id')
@@ -103,8 +105,15 @@ const retypeAsTransfers = async (
  */
 const savePartners = async (pairs: TransferPair[], byId: Map<string, TransactionRow>): Promise<void> => {
   for (const { outId, inId } of pairs) {
+    const legs = [byId.get(outId), byId.get(inId)];
+    // A pair the user made stands: a new automatic match never moves it
+    const userPaired = legs.some(l => l?.type_source === 'user' && l.paired_transaction_id);
+    if (userPaired) continue;
     for (const [id, partner] of [[outId, inId], [inId, outId]] as const) {
-      if (byId.get(id)?.paired_transaction_id === partner) continue;
+      const previous = byId.get(id)?.paired_transaction_id ?? null;
+      if (previous === partner) continue;
+      // The old partner no longer pairs with this row, so its link back is stale
+      if (previous) await clearPartner(id, previous);
       const { error } = await supabase.from('transactions').update({ paired_transaction_id: partner }).eq('id', id);
       if (error) throw error;
     }

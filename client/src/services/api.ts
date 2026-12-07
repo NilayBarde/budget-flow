@@ -16,6 +16,7 @@ import type {
   OwedToPayer,
   PaybackToMatch,
   TypeReviewItem,
+  PairCandidate,
   RepaymentAllocation,
   RepaymentPlan,
   RepaymentSuggestion,
@@ -309,6 +310,17 @@ export const ignorePaybackSender = (sender: string) =>
 export const getPaybackInbox = () => fetchApi<PaybackToMatch[]>('/venmo-settlements/inbox');
 
 export const getTypeReview = () => fetchApi<TypeReviewItem[]>('/type-review');
+
+export const getPairCandidates = (id: string) => fetchApi<PairCandidate[]>(`/transfer-pairs/${id}/candidates`);
+
+export const pairTransfer = (id: string, partnerId: string) =>
+  fetchApi<{ ok: true }>(`/transfer-pairs/${id}`, { method: 'POST', body: JSON.stringify({ partnerId }) });
+
+export const markExternalTransfer = (id: string) =>
+  fetchApi<{ ok: true }>(`/transfer-pairs/${id}`, { method: 'POST', body: JSON.stringify({ external: true }) });
+
+export const unpairTransfer = (id: string) =>
+  fetchApi<{ ok: true }>(`/transfer-pairs/${id}`, { method: 'DELETE' });
 
 export const confirmTransactionType = (id: string) =>
   fetchApi<{ ok: true }>(`/type-review/${id}/confirm`, { method: 'POST' });

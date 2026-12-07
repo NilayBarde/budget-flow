@@ -10,6 +10,7 @@ import { recurringUnmarkUpdate } from '../services/recurring-unmark.js';
 import { fetchAllRows } from '../utils/paginate.js';
 import { computeAddPersonSplit, AddSplitPersonError } from '../services/add-split-person.js';
 import { loadRepaidPurchases, unlinkVenmoSettlement } from '../services/venmo-settlement-reconciliation.js';
+import { clearPartner } from '../services/transfer-pairs.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 const router = Router();
@@ -360,9 +361,18 @@ router.patch('/:id', async (req, res) => {
     // Get the current transaction to know the merchant and current type
     const { data: transaction } = await supabase
       .from('transactions')
-      .select('merchant_name, merchant_display_name, transaction_type, category_id, is_venmo_settlement, date')
+      .select('merchant_name, merchant_display_name, transaction_type, category_id, is_venmo_settlement, date, paired_transaction_id')
       .eq('id', id)
       .single();
+
+    // A paired transfer retyped as something else is no longer one leg of a move between accounts
+    if (
+      transaction?.paired_transaction_id &&
+      updates.transaction_type &&
+      updates.transaction_type !== 'transfer'
+    ) {
+      await clearPartner(id, transaction.paired_transaction_id);
+    }
 
     // A date moved by hand (a charge counted in another month) must survive later Plaid updates
     if (transaction && typeof updates.date === 'string' && updates.date !== transaction.date) {

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Trash2, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import { Modal, Button, Input, Select } from '../ui';
+import { TransferPairSection } from './TransferPairSection';
 import type { Transaction, Category, Tag, TransactionType } from '../../types';
 import { useUpdateTransaction, useDeleteTransaction, useCategories, useTags, useAddTagToTransaction, useRemoveTagFromTransaction, useSimilarTransactionsCount, useSimilarTransactions } from '../../hooks';
 import { Badge } from '../ui/Badge';
@@ -165,6 +166,8 @@ export const EditTransactionModal = ({ isOpen, onClose, transaction }: EditTrans
           onChange={e => setTransactionType(e.target.value as TransactionType)}
           options={TRANSACTION_TYPE_OPTIONS}
         />
+
+        {transaction && <TransferPairSection key={transaction.id} transaction={transaction} onSaved={onClose} />}
 
         <Input
           label="Date"
