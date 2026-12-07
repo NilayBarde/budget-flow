@@ -136,6 +136,29 @@ describe('reconcileCardPayments', () => {
     expect(state.updates.filter(u => 'paired_transaction_id' in (u.values as object))).toHaveLength(2);
   });
 
+  it('never moves a pair the user made', async () => {
+    withPaymentPair();
+    state.transactions = (state.transactions as Record<string, unknown>[]).map(t =>
+      t.id === 'bank-leg' ? { ...t, type_source: 'user', paired_transaction_id: 'elsewhere', transaction_type: 'transfer' } : t);
+
+    await reconcileCardPayments();
+
+    expect(state.updates.filter(u => 'paired_transaction_id' in (u.values as object))).toEqual([]);
+  });
+
+  it('clears an old partner when a leg gets a new one', async () => {
+    withPaymentPair();
+    state.transactions = (state.transactions as Record<string, unknown>[]).map(t =>
+      t.id === 'bank-leg' ? { ...t, paired_transaction_id: 'stale-leg', transaction_type: 'transfer' } : t);
+
+    await reconcileCardPayments();
+
+    const links = state.updates.filter(u => 'paired_transaction_id' in (u.values as object)).map(u => [u.values, u.guards]);
+    // The stale leg loses its link back to bank-leg before bank-leg points at its real partner
+    expect(links).toContainEqual([{ paired_transaction_id: null }, [['eq', 'id', 'stale-leg'], ['eq', 'paired_transaction_id', 'bank-leg']]]);
+    expect(links).toContainEqual([{ paired_transaction_id: 'card-leg' }, [['eq', 'id', 'bank-leg']]]);
+  });
+
   it('does not rewrite a partner that is already saved', async () => {
     withPaymentPair();
     state.transactions = (state.transactions as Record<string, unknown>[]).map(t =>

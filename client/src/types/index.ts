@@ -3,6 +3,17 @@ export type TransactionType = 'income' | 'expense' | 'transfer' | 'investment' |
 /** Why a transaction's type is shown for review (see server/src/services/type-review.ts). */
 export type TypeReviewReason = 'sign' | 'keyword_vs_plaid' | 'plaid_unsure';
 
+/** A row that could be the other side of a transfer (server/src/services/transfer-pairs.ts). */
+export interface PairCandidate {
+  id: string;
+  date: string;
+  amount: number;
+  description: string;
+  accountName: string | null;
+  isPartner: boolean;
+  pairedElsewhere: boolean;
+}
+
 export interface TypeReviewItem {
   id: string;
   date: string;
@@ -96,6 +107,8 @@ export interface Transaction {
   repays?: string[];
   /** Set on a row a repayment link created (extra over the bill, or what the user owed back). */
   settlement_extra_of?: string | null;
+  /** The other side of a move between the user's own accounts. */
+  paired_transaction_id?: string | null;
   parent_transaction_id: string | null;
   is_recurring: boolean;
   needs_review: boolean;  // Flag for transactions that need manual categorization
