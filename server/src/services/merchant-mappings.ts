@@ -1,4 +1,5 @@
 import { supabase } from '../db/supabase.js';
+import { normalizeMerchantName } from './merchant-normalize.js';
 import type { DetectedType, TransactionType } from './transaction-type.js';
 
 export interface MerchantMapping {
@@ -16,6 +17,8 @@ export interface MerchantMappingLookup {
    * only `merchant_name` misses transactions where Plaid returned no merchant.
    */
   find: (...candidateNames: (string | null | undefined)[]) => MerchantMapping | undefined;
+  /** Exact (case-insensitive) names only, without the normalized fallback. */
+  findExact: (...candidateNames: (string | null | undefined)[]) => MerchantMapping | undefined;
 }
 
 export const loadMerchantMappings = async (): Promise<MerchantMappingLookup> => {
@@ -24,19 +27,52 @@ export const loadMerchantMappings = async (): Promise<MerchantMappingLookup> => 
   // the user's corrections (a known transfer typed as spending). Throwing fails the sync before it
   // saves anything, and the next sync retries from the same cursor.
   if (error) throw error;
-  const byName = new Map<string, MerchantMapping>(
-    data?.map((m) => [m.original_name.toLowerCase(), m as MerchantMapping]) || [],
-  );
+  return buildMerchantMappingLookup((data || []) as MerchantMapping[]);
+};
+
+/** Two rules lead to the same result when they set the same name, category and type. */
+const sameOutcome = (a: MerchantMapping, b: MerchantMapping) =>
+  a.display_name === b.display_name &&
+  a.default_category_id === b.default_category_id &&
+  a.default_transaction_type === b.default_transaction_type;
+
+/**
+ * Exact names win (the behavior every existing rule was written against). Only when no candidate
+ * matches exactly is the normalized name tried ("AplPay HYPRN CAFE 65NEW YORK NY" finds the
+ * "Hyprn Cafe" rule). Rules that disagree under one normalized name are ambiguous, so the
+ * fallback returns nothing rather than pick one.
+ */
+export const buildMerchantMappingLookup = (mappings: MerchantMapping[]): MerchantMappingLookup => {
+  const byName = new Map<string, MerchantMapping>(mappings.map((m) => [m.original_name.toLowerCase(), m]));
+  const byNormalized = new Map<string, MerchantMapping[]>();
+  for (const m of mappings) {
+    const key = normalizeMerchantName(m.original_name);
+    byNormalized.set(key, [...(byNormalized.get(key) || []), m]);
+  }
+
+  const findExact = (names: (string | null | undefined)[]) => {
+    for (const name of names) {
+      if (!name) continue;
+      const mapping = byName.get(name.toLowerCase());
+      if (mapping) return mapping;
+    }
+    return;
+  };
+
+  const findNormalized = (names: (string | null | undefined)[]) => {
+    for (const name of names) {
+      if (!name) continue;
+      const rules = byNormalized.get(normalizeMerchantName(name));
+      if (!rules) continue;
+      if (rules.every((r) => sameOutcome(r, rules[0]))) return rules[0];
+      return; // Conflicting rules: do not guess
+    }
+    return;
+  };
 
   return {
-    find: (...candidateNames) => {
-      for (const name of candidateNames) {
-        if (!name) continue;
-        const mapping = byName.get(name.toLowerCase());
-        if (mapping) return mapping;
-      }
-      return;
-    },
+    find: (...candidateNames) => findExact(candidateNames) ?? findNormalized(candidateNames),
+    findExact: (...candidateNames) => findExact(candidateNames),
   };
 };
 
