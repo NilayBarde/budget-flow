@@ -288,6 +288,8 @@ export const loadUnreviewedVenmoPayments = async (
         .in('transaction_type', ['return', 'income'])
         .eq('is_venmo_settlement', false)
         .eq('venmo_settlement_dismissed', false)
+        // An income row a link made from money beyond the bill is part of that link, not a payment.
+        .is('settlement_extra_of', null)
         .gte('date', sinceDate)
         // id breaks date ties so pages never skip or repeat a row
         .order('date', { ascending: false })

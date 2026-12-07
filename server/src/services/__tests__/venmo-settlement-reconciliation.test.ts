@@ -317,6 +317,22 @@ describe('venmo-settlement-reconciliation', () => {
       expect((await loadUnreviewedVenmoPayments()).map((p) => p.id).sort()).toEqual(['venmo-deposit', 'zelle']);
     });
 
+    it('leaves out the income row a link made from money beyond the bill', async () => {
+      seedBasicScenario();
+      state.transactions.push({
+        id: 'extra',
+        account_id: 'venmo-acct',
+        amount: -4.99,
+        date: DEPOSIT_DATE,
+        merchant_name: 'Diva KC "Bootleg" (extra over the bill)',
+        transaction_type: 'income',
+        is_venmo_settlement: false,
+        venmo_settlement_dismissed: false,
+        settlement_extra_of: 'venmo-deposit',
+      });
+      expect((await loadUnreviewedVenmoPayments()).map((p) => p.id)).toEqual(['venmo-deposit']);
+    });
+
     it('leaves out a payment with no unsettled split within the window', async () => {
       seedBasicScenario();
       state.transactions[1].date = daysAgo(60);
