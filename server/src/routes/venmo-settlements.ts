@@ -5,6 +5,7 @@ import {
   CashSettlementNotFoundError,
   getSettlementSuggestions,
   linkVenmoSettlement,
+  loadIgnoredSenders,
   loadPaybacksToMatch,
   loadRepaymentsForTransaction,
   loadUnreviewedVenmoPayments,
@@ -13,6 +14,7 @@ import {
   previewVenmoSettlement,
   recordCashSettlement,
   removeCashSettlement,
+  setSenderIgnored,
   setVenmoPaymentDismissed,
   unlinkVenmoSettlement,
   VenmoSettlementValidationError,
@@ -120,6 +122,27 @@ router.get(
   '/inbox',
   asyncHandler(async (_req, res) => {
     res.json(await loadPaybacksToMatch());
+  }),
+);
+
+// Senders whose payments never need matching (an HSA payout, fantasy league winnings).
+router.get(
+  '/ignored-senders',
+  asyncHandler(async (_req, res) => {
+    res.json(await loadIgnoredSenders());
+  }),
+);
+
+router.post(
+  '/ignored-senders',
+  asyncHandler(async (req, res) => {
+    const { sender, ignored = true } = (req.body ?? {}) as { sender?: unknown; ignored?: unknown };
+    if (typeof sender !== 'string' || typeof ignored !== 'boolean') {
+      return res.status(400).json({ message: 'sender (string) and ignored (boolean) are required' });
+    }
+    await withSettlementErrors(res, async () => {
+      res.json(await setSenderIgnored(sender, ignored));
+    });
   }),
 );
 
