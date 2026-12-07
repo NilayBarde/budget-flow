@@ -329,6 +329,15 @@ const update = (t: PlaidTx, overrides: Partial<Parameters<typeof buildTransactio
   });
 
 describe('buildTransactionUpdate', () => {
+  it('keeps a date the user moved by hand', () => {
+    const result = update(tx({ amount: 20, date: '2026-11-05' }), {
+      existing: { merchant_name: 'Starbucks', merchant_display_name: 'Starbucks', date_manually_set: true },
+    });
+
+    expect(result).not.toHaveProperty('date');
+    expect(result.amount).toBe(20);
+  });
+
   it('refreshes the fields Plaid owns and re-detects the type', () => {
     const result = update(tx({ amount: 20, date: '2026-10-02', pending: true }));
 

@@ -53,6 +53,7 @@ export type Database = {
     pending: boolean;
     plaid_category: { primary?: string; detailed?: string } | null;
     type_manually_set: boolean;
+    date_manually_set: boolean;
     notes: string | null;
     created_at: string;
   };

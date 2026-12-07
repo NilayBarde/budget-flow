@@ -358,9 +358,14 @@ router.patch('/:id', async (req, res) => {
     // Get the current transaction to know the merchant and current type
     const { data: transaction } = await supabase
       .from('transactions')
-      .select('merchant_name, merchant_display_name, transaction_type, category_id, is_venmo_settlement')
+      .select('merchant_name, merchant_display_name, transaction_type, category_id, is_venmo_settlement, date')
       .eq('id', id)
       .single();
+
+    // A date moved by hand (a charge counted in another month) must survive later Plaid updates
+    if (transaction && typeof updates.date === 'string' && updates.date !== transaction.date) {
+      updates.date_manually_set = true;
+    }
 
     // A linked Venmo payment is a transfer because it repays a split. Retyping it while still
     // linked would count the money twice (the split already leaves the others' share out), so
