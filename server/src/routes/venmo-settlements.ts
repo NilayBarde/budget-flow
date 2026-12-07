@@ -5,6 +5,7 @@ import {
   CashSettlementNotFoundError,
   getSettlementSuggestions,
   linkVenmoSettlement,
+  loadPaybacksToMatch,
   loadRepaymentsForTransaction,
   loadUnreviewedVenmoPayments,
   loadUnsettledSplits,
@@ -16,6 +17,7 @@ import {
   unlinkVenmoSettlement,
   VenmoSettlementValidationError,
   VenmoTransactionNotFoundError,
+  type OwedToPayer,
 } from '../services/venmo-settlement-reconciliation.js';
 import type { LinkAllocation } from '../services/venmo-settlement-plan.js';
 
@@ -68,6 +70,18 @@ const parseAllocations = (res: Response, body: unknown): LinkAllocation[] | null
   return allocations as LinkAllocation[];
 };
 
+/** Reads an optional `owed` ({ amount, categoryId }) from a body, or answers 400 and returns false. */
+const parseOwed = (res: Response, body: unknown): OwedToPayer | undefined | false => {
+  const { owed } = (body ?? {}) as { owed?: unknown };
+  if (owed === undefined || owed === null) return undefined;
+  const o = owed as { amount?: unknown; categoryId?: unknown };
+  if (typeof o.amount !== 'number' || !Number.isFinite(o.amount) || o.amount < 0 || (o.categoryId !== null && o.categoryId !== undefined && typeof o.categoryId !== 'string')) {
+    res.status(400).json({ message: 'owed must be { amount, categoryId }' });
+    return false;
+  }
+  return { amount: o.amount, categoryId: (o.categoryId as string | undefined) ?? null };
+};
+
 // Pending settlements, with the parent transaction's description for display.
 router.get(
   '/pending',
@@ -98,6 +112,14 @@ router.get(
         remainingAmount: s.remainingAmount,
       })),
     );
+  }),
+);
+
+// Paybacks to match, each with its best guess (and whether it is safe to confirm in one tap).
+router.get(
+  '/inbox',
+  asyncHandler(async (_req, res) => {
+    res.json(await loadPaybacksToMatch());
   }),
 );
 
@@ -165,8 +187,10 @@ router.post(
   asyncHandler(async (req, res) => {
     const allocations = parseAllocations(res, req.body);
     if (!allocations) return;
+    const owed = parseOwed(res, req.body);
+    if (owed === false) return;
     await withSettlementErrors(res, async () => {
-      res.json(await previewVenmoSettlement(req.params.venmoTransactionId, allocations));
+      res.json(await previewVenmoSettlement(req.params.venmoTransactionId, allocations, owed));
     });
   }),
 );
@@ -176,8 +200,10 @@ router.post(
   asyncHandler(async (req, res) => {
     const allocations = parseAllocations(res, req.body);
     if (!allocations) return;
+    const owed = parseOwed(res, req.body);
+    if (owed === false) return;
     await withSettlementErrors(res, async () => {
-      res.json(await linkVenmoSettlement(req.params.venmoTransactionId, allocations));
+      res.json(await linkVenmoSettlement(req.params.venmoTransactionId, allocations, owed));
     });
   }),
 );

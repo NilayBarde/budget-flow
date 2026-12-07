@@ -86,9 +86,8 @@ export interface RankedSuggestion<T extends SuggestionSplit> {
 const daysBetween = (a: string, b: string): number => Math.abs(Date.parse(a) - Date.parse(b)) / DAY_MS;
 
 /**
- * Every unsettled split, best guess first: a split labelled with the sender's name, then one that
- * owes exactly the payment, then one within the window, then the closest amount, then the
- * closest date. Only a ranking: the user still picks.
+ * Every unsettled split, best guess first: within the window, then labelled with the sender's
+ * name, then owing exactly the payment, then the closest amount, then the closest date. Only a ranking: the user still picks.
  */
 export const rankSettlementSuggestions = <T extends SuggestionSplit>(
   payment: SuggestionPayment,
@@ -108,9 +107,11 @@ export const rankSettlementSuggestions = <T extends SuggestionSplit>(
     }))
     .sort(
       (a, b) =>
+        // A name match weeks away is a different bill (Matt's October payment is not for December's
+        // ConEd), so closeness in time comes first.
+        Number(b.withinWindow) - Number(a.withinWindow) ||
         Number(b.namesSender) - Number(a.namesSender) ||
         Number(b.exactAmount) - Number(a.exactAmount) ||
-        Number(b.withinWindow) - Number(a.withinWindow) ||
         a.amountGap - b.amountGap ||
         a.dayGap - b.dayGap ||
         a.split.splitId.localeCompare(b.split.splitId),
@@ -161,6 +162,12 @@ export interface SettlementPlan {
    * so it is recorded as income rather than lowering spending. 0 when the purchase absorbs it all.
    */
   extraIncome: number;
+  /**
+   * What the user owed the payer and the payer subtracted before sending (Natalie owed $150, the
+   * user owed her $40, she sent $110). The splits close at the full $150; the $40 is spending she
+   * covered for the user, recorded as its own expense. 0 when nothing was netted.
+   */
+  owedToPayer: number;
 }
 
 export interface PlanOptions {
@@ -169,6 +176,11 @@ export interface PlanOptions {
    * extra is recorded as an income row in the payment's account. Cash has no account to hold it.
    */
   allowExtraIncome?: boolean;
+  /**
+   * What the user owed the payer, already subtracted from the payment. The allocations then add up
+   * to the payment plus this. Only a payment can carry it: cash is counted in hand, net.
+   */
+  owedToPayer?: number;
 }
 
 /**
@@ -183,7 +195,7 @@ export const planSettlementLink = (
   paymentAmount: number,
   allocations: LinkAllocation[],
   splits: PlanSplit[],
-  { allowExtraIncome = false }: PlanOptions = {},
+  { allowExtraIncome = false, owedToPayer = 0 }: PlanOptions = {},
 ): SettlementPlan => {
   if (paymentAmount >= 0) throw new VenmoSettlementValidationError('Only money coming in can settle a split');
   if (allocations.length === 0) throw new VenmoSettlementValidationError('Choose at least one split');
@@ -195,10 +207,18 @@ export const planSettlementLink = (
     if (!(allocation.amount > 0)) throw new VenmoSettlementValidationError('Each split must get a positive amount');
   }
 
+  if (!(owedToPayer >= 0) || !Number.isFinite(owedToPayer)) {
+    throw new VenmoSettlementValidationError('What you owed them must be zero or more');
+  }
+  const owed = roundCents(owedToPayer);
+  // The splits were repaid in full: part in money, part by cancelling what the user owed the payer.
+  const covered = roundCents(Math.abs(paymentAmount) + owed);
   const allocated = roundCents(allocations.reduce((sum, a) => sum + a.amount, 0));
-  if (Math.abs(allocated - Math.abs(paymentAmount)) > AMOUNT_TOLERANCE) {
+  if (Math.abs(allocated - covered) > AMOUNT_TOLERANCE) {
     throw new VenmoSettlementValidationError(
-      `The amounts add up to ${allocated.toFixed(2)}, not the payment's ${Math.abs(paymentAmount).toFixed(2)}`,
+      owed > 0
+        ? `The amounts add up to ${allocated.toFixed(2)}, not the payment plus what you owed them (${covered.toFixed(2)})`
+        : `The amounts add up to ${allocated.toFixed(2)}, not the payment's ${Math.abs(paymentAmount).toFixed(2)}`,
     );
   }
 
@@ -287,5 +307,5 @@ export const planSettlementLink = (
     splitChanges.push({ splitId: myShareId, parentTransactionId: myShare.parentTransactionId, from, to: roundCents(from - delta) });
   }
 
-  return { settlements, splitChanges, extraIncome };
+  return { settlements, splitChanges, extraIncome, owedToPayer: owed };
 };

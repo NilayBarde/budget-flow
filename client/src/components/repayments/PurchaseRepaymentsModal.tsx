@@ -20,18 +20,17 @@ interface PurchaseRepaymentsModalProps {
 }
 
 const toCents = (n: number) => Math.round(n * 100);
-const splitName = (s: TransactionSplit) => (s.description && s.description.trim() ? s.description : 'Someone');
+const splitName = (s: Pick<TransactionSplit, 'description'>) => (s.description && s.description.trim() ? s.description : 'Someone');
 
 interface CashFormProps {
-  split: TransactionSplit;
+  split: Pick<TransactionSplit, 'id' | 'description'>;
   remaining: number;
   purchaseName: string;
-  splits: TransactionSplit[];
   onDone: () => void;
 }
 
 /** Records money handed over in cash for one split. Cash never shows up in a synced account. */
-const CashForm = ({ split, remaining, purchaseName, splits, onDone }: CashFormProps) => {
+export const CashForm = ({ split, remaining, purchaseName, onDone }: CashFormProps) => {
   const [amount, setAmount] = useState(remaining.toFixed(2));
   const [stillOwesRest, setStillOwesRest] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,10 +50,9 @@ const CashForm = ({ split, remaining, purchaseName, splits, onDone }: CashFormPr
   });
   const previewIsCurrent = debounced === (allocation ? JSON.stringify(allocation) : null);
 
-  const labelFor = (change: RepaymentSplitChange) => {
-    const s = splits.find((x) => x.id === change.splitId);
-    return s?.is_my_share ? `Your share of ${purchaseName}` : `${s ? splitName(s) : 'Someone'} on ${purchaseName}`;
-  };
+  // Cash only ever resizes this person's split and the user's own share of the same purchase.
+  const labelFor = (change: RepaymentSplitChange) =>
+    change.splitId === split.id ? `${splitName(split)} on ${purchaseName}` : `Your share of ${purchaseName}`;
 
   const save = () => {
     if (!allocation) return;
@@ -127,7 +125,7 @@ export const PurchaseRepaymentsModal = ({ transaction, onClose }: PurchaseRepaym
   const onFailure = (e: unknown) => setError(e instanceof Error ? e.message : 'Something went wrong');
 
   return (
-    <Modal isOpen={Boolean(transaction)} onClose={close} title={`Repayments · ${purchaseName}`} size="lg">
+    <Modal isOpen={Boolean(transaction)} onClose={close} title={`Paybacks · ${purchaseName}`} size="lg">
       {transaction && (
         <div className="space-y-4">
           {mine.length > 0 && (
@@ -179,7 +177,7 @@ export const PurchaseRepaymentsModal = ({ transaction, onClose }: PurchaseRepaym
                                 else removeCash.mutate(r.settlementId, { onError: onFailure });
                               }}
                             >
-                              {r.venmoTransactionId ? 'Unlink' : 'Remove'}
+                              {r.venmoTransactionId ? 'Unmatch' : 'Remove'}
                             </Button>
                           </span>
                         </li>
@@ -193,7 +191,6 @@ export const PurchaseRepaymentsModal = ({ transaction, onClose }: PurchaseRepaym
                         split={split}
                         remaining={remaining}
                         purchaseName={purchaseName}
-                        splits={splits}
                         onDone={() => setCashFor(null)}
                       />
                     ) : (
@@ -202,7 +199,7 @@ export const PurchaseRepaymentsModal = ({ transaction, onClose }: PurchaseRepaym
                         onClick={() => setCashFor(split.id)}
                         className="mt-2 flex items-center gap-1 text-sm text-accent-400 hover:text-accent-300"
                       >
-                        <Banknote className="h-4 w-4" /> Paid in cash
+                        <Banknote className="h-4 w-4" /> Got cash
                       </button>
                     ))}
                 </li>
@@ -210,8 +207,7 @@ export const PurchaseRepaymentsModal = ({ transaction, onClose }: PurchaseRepaym
             })}
           </ul>
           <p className="text-xs text-slate-500">
-            A Venmo or Zelle repayment is linked from the payment itself: open its menu and choose Repayments, or use
-            Repayments to review on the dashboard.
+            Venmo and Zelle paybacks show up on the dashboard under Paybacks, ready to confirm.
           </p>
           {error && <p className="text-sm text-rose-400">{error}</p>}
           <div className="flex justify-end">

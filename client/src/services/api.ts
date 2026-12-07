@@ -13,6 +13,8 @@ import type {
   PlaidLinkToken,
   TransactionSplit,
   PendingVenmoSettlement,
+  OwedToPayer,
+  PaybackToMatch,
   RepaymentAllocation,
   RepaymentPlan,
   RepaymentSuggestion,
@@ -297,16 +299,18 @@ export const getUnreviewedRepayments = () => fetchApi<UnreviewedRepayment[]>('/v
 export const getRepaymentSuggestions = (paymentId: string) =>
   fetchApi<RepaymentSuggestion[]>(`/venmo-settlements/${paymentId}/suggestions`);
 
-export const previewRepaymentLink = (paymentId: string, allocations: RepaymentAllocation[]) =>
+export const getPaybackInbox = () => fetchApi<PaybackToMatch[]>('/venmo-settlements/inbox');
+
+export const previewRepaymentLink = (paymentId: string, allocations: RepaymentAllocation[], owed?: OwedToPayer) =>
   fetchApi<RepaymentPlan>(`/venmo-settlements/${paymentId}/preview`, {
     method: 'POST',
-    body: JSON.stringify({ allocations }),
+    body: JSON.stringify(owed ? { allocations, owed } : { allocations }),
   });
 
-export const linkVenmoSettlement = (paymentId: string, allocations: RepaymentAllocation[]) =>
+export const linkVenmoSettlement = (paymentId: string, allocations: RepaymentAllocation[], owed?: OwedToPayer) =>
   fetchApi<RepaymentPlan>(`/venmo-settlements/${paymentId}/link`, {
     method: 'POST',
-    body: JSON.stringify({ allocations }),
+    body: JSON.stringify(owed ? { allocations, owed } : { allocations }),
   });
 
 export const unlinkVenmoSettlement = (paymentId: string) =>

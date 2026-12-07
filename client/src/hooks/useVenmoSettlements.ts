@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import * as api from '../services/api';
-import type { RepaymentAllocation } from '../types';
+import type { OwedToPayer, RepaymentAllocation } from '../types';
 
 export const usePendingVenmoSettlements = () =>
   useQuery({
@@ -12,6 +12,12 @@ export const useUnreviewedRepayments = () =>
   useQuery({
     queryKey: ['venmo-settlements', 'unreviewed'],
     queryFn: api.getUnreviewedRepayments,
+  });
+
+export const usePaybackInbox = () =>
+  useQuery({
+    queryKey: ['venmo-settlements', 'inbox'],
+    queryFn: api.getPaybackInbox,
   });
 
 export const useRepaymentSuggestions = (paymentId: string | null) =>
@@ -41,8 +47,15 @@ const invalidateAfterRepaymentChange = (queryClient: QueryClient) => {
 export const useLinkVenmoSettlement = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ venmoTransactionId, allocations }: { venmoTransactionId: string; allocations: RepaymentAllocation[] }) =>
-      api.linkVenmoSettlement(venmoTransactionId, allocations),
+    mutationFn: ({
+      venmoTransactionId,
+      allocations,
+      owed,
+    }: {
+      venmoTransactionId: string;
+      allocations: RepaymentAllocation[];
+      owed?: OwedToPayer;
+    }) => (owed ? api.linkVenmoSettlement(venmoTransactionId, allocations, owed) : api.linkVenmoSettlement(venmoTransactionId, allocations)),
     onSuccess: () => invalidateAfterRepaymentChange(queryClient),
   });
 };

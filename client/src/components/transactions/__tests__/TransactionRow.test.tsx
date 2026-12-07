@@ -49,4 +49,28 @@ describe('TransactionRow', () => {
     );
     expect(screen.queryByText(/Awaiting/)).toBeNull();
   });
+
+  const renderRow = (overrides: Partial<Transaction>) =>
+    render(<TransactionRow transaction={{ ...baseTransaction, ...overrides }} onEdit={vi.fn()} onSplit={vi.fn()} onDelete={vi.fn()} />);
+
+  it('labels a matched payback with what it pays for, instead of a bare Transfer', () => {
+    renderRow({ amount: -84.25, transaction_type: 'transfer', is_venmo_settlement: true, repays: ['Con Edison'] });
+    expect(screen.getAllByText('Payback for Con Edison').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Transfer')).toBeNull();
+  });
+
+  it('counts the purchases when a payback covers several', () => {
+    renderRow({ amount: -68.33, transaction_type: 'transfer', is_venmo_settlement: true, repays: ['Duane Reade', 'New Fine Wine'] });
+    expect(screen.getAllByText('Payback for 2 purchases').length).toBeGreaterThan(0);
+  });
+
+  it('still says Transfer for an ordinary transfer', () => {
+    renderRow({ amount: -993, transaction_type: 'transfer' });
+    expect(screen.getAllByText('Transfer').length).toBeGreaterThan(0);
+  });
+
+  it('marks a row a payback created (extra or netted) as part of it', () => {
+    renderRow({ amount: -4.99, transaction_type: 'income', settlement_extra_of: 'pay-1' });
+    expect(screen.getAllByText('Part of a payback').length).toBeGreaterThan(0);
+  });
 });

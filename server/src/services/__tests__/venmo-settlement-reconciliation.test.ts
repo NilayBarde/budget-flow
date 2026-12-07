@@ -7,6 +7,7 @@ const state = {
   transactions: [] as Record<string, unknown>[],
   splits: [] as Record<string, unknown>[],
   settlements: [] as Record<string, unknown>[],
+  categories: [] as Record<string, unknown>[],
   inserts: [] as { table: string; rows: Record<string, unknown>[] }[],
   updates: [] as { table: string; values: Record<string, unknown>; id: string }[],
   gteCalls: [] as { table: string; col: string; val: string }[],
@@ -22,6 +23,7 @@ const resetState = () => {
   state.transactions = [];
   state.splits = [];
   state.settlements = [];
+  state.categories = [];
   state.inserts = [];
   state.updates = [];
   state.gteCalls = [];
@@ -40,6 +42,7 @@ const tableData = (table: string): Record<string, unknown>[] => {
   if (table === 'transactions') return state.transactions;
   if (table === 'transaction_splits') return state.splits;
   if (table === 'transaction_split_settlements') return state.settlements;
+  if (table === 'categories') return state.categories;
   throw new Error(`unexpected table ${table}`);
 };
 
@@ -138,6 +141,7 @@ vi.mock('../../db/supabase.js', () => ({
 
 const {
   getSettlementSuggestions,
+  loadPaybacksToMatch,
   healVenmoSettlementsAfterSync,
   linkVenmoSettlement,
   loadRepaymentsForTransaction,
@@ -340,6 +344,54 @@ describe('venmo-settlement-reconciliation', () => {
     });
   });
 
+  describe('loadPaybacksToMatch', () => {
+    it('offers a one-tap confirm only when the split names the sender and owes exactly the payment', async () => {
+      seedBasicScenario();
+      state.transactions[1].amount = -25;
+      const [match] = await loadPaybacksToMatch();
+      expect(match.guess).toMatchObject({ splitId: 'split-thomas', purchaseDescription: 'Kent Ale House', confident: true });
+    });
+
+    it('still guesses, but asks the user to check, when the amount differs', async () => {
+      seedBasicScenario();
+      const [match] = await loadPaybacksToMatch();
+      expect(match.guess).toMatchObject({ splitId: 'split-thomas', confident: false });
+    });
+
+    it('makes no guess from a split outside the window, even one with their name', async () => {
+      seedBasicScenario();
+      // Thomas's split (10 days ago) is 23 days from the payment; an unrelated split is 17 days away.
+      state.transactions[1].date = daysAgo(33);
+      state.transactions.push({ id: 'old-dinner', account_id: 'bank-acct', amount: 10, date: daysAgo(50), merchant_name: 'Old' });
+      state.splits.push({ id: 'split-old', parent_transaction_id: 'old-dinner', amount: 10, description: 'Nobody', is_my_share: false });
+      const [match] = await loadPaybacksToMatch();
+      expect(match.guess).toBeNull();
+    });
+
+    it('makes no guess when nothing names the sender or owes the amount', async () => {
+      seedBasicScenario();
+      state.splits = state.splits.map((sp) => (sp.id === 'split-thomas' ? { ...sp, description: 'Other' } : sp));
+      const [match] = await loadPaybacksToMatch();
+      expect(match.guess).toBeNull();
+    });
+  });
+
+  describe('netting', () => {
+    it('refuses a category that does not exist', async () => {
+      seedBasicScenario();
+      await expect(
+        linkVenmoSettlement('venmo-deposit', [{ splitId: 'split-thomas', amount: 30 }], { amount: 4, categoryId: 'no-such-category' }),
+      ).rejects.toThrow('That category does not exist');
+    });
+
+    it('passes the netted amount and category to the database function', async () => {
+      seedBasicScenario();
+      state.categories = [{ id: 'dining' }];
+      await linkVenmoSettlement('venmo-deposit', [{ splitId: 'split-thomas', amount: 30 }], { amount: 4, categoryId: 'dining' });
+      expect(state.rpcCalls[0].args).toMatchObject({ p_owed_amount: 4, p_owed_category_id: 'dining' });
+    });
+  });
+
   describe('getSettlementSuggestions', () => {
     it('ranks the split labelled with the sender first and reports the user share', async () => {
       seedBasicScenario();
@@ -367,6 +419,8 @@ describe('venmo-settlement-reconciliation', () => {
             p_settlements: [{ split_id: 'split-thomas', amount: 26, amount_adjustment: 1, my_share_split_id: 'split-mine' }],
             p_extra_income: 0,
             p_income_category_id: null,
+            p_owed_amount: 0,
+            p_owed_category_id: null,
           },
         },
       ]);
@@ -424,6 +478,8 @@ describe('venmo-settlement-reconciliation', () => {
             p_settlements: [{ split_id: 'split-thomas', amount: 20, amount_adjustment: 0, my_share_split_id: null }],
             p_extra_income: 0,
             p_income_category_id: null,
+            p_owed_amount: 0,
+            p_owed_category_id: null,
           },
         },
       ]);

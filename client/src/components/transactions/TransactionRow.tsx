@@ -16,7 +16,7 @@ interface TransactionRowProps {
   selectionMode?: boolean;
   /** Remaining amount still owed on this transaction's splits, if any is unsettled. */
   pendingSettlementAmount?: number;
-  /** Opens repayments: who repaid a split purchase, or what an incoming payment repays. */
+  /** Opens paybacks: who paid back a split purchase, or what an incoming payment pays back. */
   onRepayments?: (transaction: Transaction) => void;
 }
 
@@ -43,6 +43,17 @@ export const TransactionRow = ({
   const isIncome = transactionType === 'income';
   const isInvestment = transactionType === 'investment';
   const isReturn = transactionType === 'return';
+  // A linked repayment is a transfer only so it is not counted twice; say what it repays.
+  const repays = transaction.is_venmo_settlement ? transaction.repays ?? [] : [];
+  const repaysLabel =
+    repays.length === 1 ? `Payback for ${repays[0]}` : repays.length > 1 ? `Payback for ${repays.length} purchases` : 'Payback';
+  const typeBadge = transaction.is_venmo_settlement ? (
+    <Badge color="#10b981" size="sm">{repaysLabel}</Badge>
+  ) : transaction.settlement_extra_of ? (
+    <Badge color="#6366f1" size="sm">Part of a payback</Badge>
+  ) : isTransfer ? (
+    <Badge color="#64748b" size="sm">Transfer</Badge>
+  ) : null;
   
   const handleToggleMenu = useCallback(() => {
     setShowMenu(prev => !prev);
@@ -99,7 +110,7 @@ export const TransactionRow = ({
     <div 
       className={clsx(
         "px-3 py-3 md:px-4 hover:bg-midnight-700/50 transition-colors border-b border-midnight-700 last:border-b-0",
-        isTransfer && "opacity-60",
+        isTransfer && !transaction.is_venmo_settlement && "opacity-60",
         isSelected && "bg-accent-500/10",
         selectionMode && "cursor-pointer"
       )}
@@ -138,7 +149,7 @@ export const TransactionRow = ({
                 Pending
               </Badge>
             )}
-            {isTransfer && <Badge color="#64748b" size="sm">Transfer</Badge>}
+            {typeBadge}
             {isReturn && <Badge color="#10b981" size="sm">Return</Badge>}
             {isIncome && <Badge color="#10b981" size="sm">Income</Badge>}
             {isInvestment && <Badge color="#8b5cf6" size="sm">Investment</Badge>}
@@ -245,7 +256,7 @@ export const TransactionRow = ({
                     className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-200 hover:bg-midnight-600 transition-colors"
                   >
                     <HandCoins className="h-4 w-4" />
-                    Repayments
+                    Paybacks
                   </button>
                 )}
                 <button
@@ -325,7 +336,7 @@ export const TransactionRow = ({
         </div>
 
         {/* Badges row */}
-        {(transaction.pending || isTransfer || isReturn || isIncome || isInvestment || transaction.is_split || transaction.is_recurring || transaction.needs_review || Boolean(pendingSettlementAmount) || sortedTags.length > 0) && (
+        {(transaction.pending || isTransfer || Boolean(transaction.settlement_extra_of) || isReturn || isIncome || isInvestment || transaction.is_split || transaction.is_recurring || transaction.needs_review || Boolean(pendingSettlementAmount) || sortedTags.length > 0) && (
           <div className="flex flex-wrap gap-1.5 mt-2 ml-13">
             {transaction.pending && (
               <Badge color="#f97316" size="sm">
@@ -333,7 +344,7 @@ export const TransactionRow = ({
                 Pending
               </Badge>
             )}
-            {isTransfer && <Badge color="#64748b" size="sm">Transfer</Badge>}
+            {typeBadge}
             {isReturn && <Badge color="#10b981" size="sm">Return</Badge>}
             {isIncome && <Badge color="#10b981" size="sm">Income</Badge>}
             {isInvestment && <Badge color="#8b5cf6" size="sm">Investment</Badge>}
@@ -376,7 +387,7 @@ export const TransactionRow = ({
             <button
               onClick={handleRepayments}
               className="p-2.5 text-slate-400 hover:text-slate-200 active:bg-midnight-600 rounded-lg transition-colors touch-target"
-              aria-label="Repayments"
+              aria-label="Paybacks"
             >
               <HandCoins className="h-4 w-4" />
             </button>

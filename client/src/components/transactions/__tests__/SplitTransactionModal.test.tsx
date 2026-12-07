@@ -66,7 +66,7 @@ describe('SplitTransactionModal — new split with multiple named people', () =>
     fireEvent.change(screen.getAllByPlaceholderText('0.00')[0], { target: { value: '9.71' } });
     fireEvent.click(screen.getByText('Add another person'));
 
-    const nameInputs = screen.getAllByPlaceholderText('Name (optional)');
+    const nameInputs = screen.getAllByLabelText('Name');
     const amountInputs = screen.getAllByPlaceholderText('0.00');
     // amountInputs[0] is "Your portion" (already set); the rest belong to the two person rows.
     fireEvent.change(nameInputs[0], { target: { value: 'Matt' } });

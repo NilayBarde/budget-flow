@@ -12,6 +12,7 @@ import {
   rankSettlementSuggestions,
   type LinkAllocation,
   type PlanSplit,
+  type RankedSuggestion,
   type SettlementPlan,
 } from './venmo-settlement-plan.js';
 
@@ -396,12 +397,31 @@ const loadPlanSplits = async (splitIds: string[]): Promise<PlanSplit[]> => {
   }));
 };
 
-const recordSettlement = async (venmoTransactionId: string | null, plan: SettlementPlan): Promise<void> => {
+/** What the user owed the payer and netted out of the payment, and the category it was spent on. */
+export interface OwedToPayer {
+  amount: number;
+  categoryId: string | null;
+}
+
+const assertCategoryExists = async (categoryId: string | null): Promise<void> => {
+  if (!categoryId) return;
+  const { data, error } = await supabase.from('categories').select('id').eq('id', categoryId);
+  if (error) throw error;
+  if (!(data as unknown[] | null)?.length) throw new VenmoSettlementValidationError('That category does not exist');
+};
+
+const recordSettlement = async (
+  venmoTransactionId: string | null,
+  plan: SettlementPlan,
+  owedCategoryId: string | null = null,
+): Promise<void> => {
   const { error } = await supabase.rpc('record_split_settlement', {
     p_venmo_transaction_id: venmoTransactionId,
     p_settlements: plan.settlements,
     p_extra_income: plan.extraIncome,
     p_income_category_id: plan.extraIncome > 0 ? await getCategoryIdForType('income') : null,
+    p_owed_amount: plan.owedToPayer,
+    p_owed_category_id: plan.owedToPayer > 0 ? owedCategoryId : null,
   });
   if (error) throw error;
 };
@@ -413,12 +433,16 @@ const recordSettlement = async (venmoTransactionId: string | null, plan: Settlem
 export const previewVenmoSettlement = async (
   venmoTransactionId: string,
   allocations: LinkAllocation[],
+  owed?: OwedToPayer,
 ): Promise<SettlementPlan> => {
   const txn = await loadVenmoTransaction(venmoTransactionId);
   if (txn.is_venmo_settlement) throw new VenmoSettlementValidationError('This payment is already linked; unlink it first');
-  // Money beyond the whole purchase becomes income in the payment's account (see planSettlementLink).
+  if (owed && owed.amount > 0) await assertCategoryExists(owed.categoryId);
+  // Money beyond the whole purchase becomes income in the payment's account, and what the user owed
+  // the payer becomes an expense there (see planSettlementLink).
   return planSettlementLink(txn.amount, allocations, await loadPlanSplits(allocations.map((a) => a.splitId)), {
     allowExtraIncome: true,
+    owedToPayer: owed?.amount ?? 0,
   });
 };
 
@@ -428,9 +452,13 @@ export const previewVenmoSettlement = async (
  * and the payment becomes a transfer so it no longer counts as a return. Anything paid beyond the
  * whole purchase becomes a separate income row. All in one database transaction.
  */
-export const linkVenmoSettlement = async (venmoTransactionId: string, allocations: LinkAllocation[]): Promise<SettlementPlan> => {
-  const plan = await previewVenmoSettlement(venmoTransactionId, allocations);
-  await recordSettlement(venmoTransactionId, plan);
+export const linkVenmoSettlement = async (
+  venmoTransactionId: string,
+  allocations: LinkAllocation[],
+  owed?: OwedToPayer,
+): Promise<SettlementPlan> => {
+  const plan = await previewVenmoSettlement(venmoTransactionId, allocations, owed);
+  await recordSettlement(venmoTransactionId, plan, owed?.categoryId ?? null);
   return plan;
 };
 
@@ -533,6 +561,100 @@ export const loadRepaymentsForTransaction = async (transactionId: string): Promi
       venmoTransactionId: r.venmo_transaction_id,
       description: payment?.merchant_name ?? null,
       date: payment?.date ?? r.created_at.slice(0, 10),
+    };
+  });
+};
+
+/**
+ * For each linked payment, the purchases it repays (display names, oldest first), so the
+ * transaction list can say "Repays Con Edison" instead of a bare "Transfer". Read-only.
+ */
+export const loadRepaidPurchases = async (paymentIds: string[]): Promise<Map<string, string[]>> => {
+  const result = new Map<string, string[]>();
+  if (paymentIds.length === 0) return result;
+
+  const rows = await selectInBatches<{ venmo_transaction_id: string; split_id: string }>(paymentIds, (ids) =>
+    supabase.from('transaction_split_settlements').select('venmo_transaction_id, split_id').in('venmo_transaction_id', ids),
+  );
+  if (rows.length === 0) return result;
+
+  const splits = await selectInBatches<{ id: string; parent_transaction_id: string }>(
+    [...new Set(rows.map((r) => r.split_id))],
+    (ids) => supabase.from('transaction_splits').select('id, parent_transaction_id').in('id', ids),
+  );
+  const parentBySplit = new Map(splits.map((s) => [s.id, s.parent_transaction_id]));
+  const parents = await selectInBatches<{ id: string; date: string; merchant_name: string; merchant_display_name: string | null }>(
+    [...new Set(splits.map((s) => s.parent_transaction_id))],
+    (ids) => supabase.from('transactions').select('id, date, merchant_name, merchant_display_name').in('id', ids),
+  );
+  const parentById = new Map(parents.map((p) => [p.id, p]));
+
+  for (const paymentId of paymentIds) {
+    const purchaseIds = [
+      ...new Set(rows.filter((r) => r.venmo_transaction_id === paymentId).map((r) => parentBySplit.get(r.split_id)).filter(Boolean)),
+    ] as string[];
+    const purchases = purchaseIds
+      .map((id) => parentById.get(id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    if (purchases.length) result.set(paymentId, purchases.map((p) => p.merchant_display_name || p.merchant_name));
+  }
+  return result;
+};
+
+export interface PaybackGuess {
+  splitId: string;
+  transactionId: string;
+  purchaseDescription: string;
+  splitDescription: string | null;
+  remainingAmount: number;
+  /**
+   * True only when the split is labelled with the sender's name, owes exactly the payment, and is
+   * the only split that does both: then the inbox offers a one-tap Confirm. Anything less is a
+   * guess the user opens to check.
+   */
+  confident: boolean;
+}
+
+export interface PaybackToMatch extends UnreviewedVenmoPayment {
+  guess: PaybackGuess | null;
+}
+
+/**
+ * The "Payments to match" list: every unreviewed payback with its best guess. Loads the open splits
+ * once and ranks them per payment, rather than one round of queries per payment. Read-only.
+ */
+export const loadPaybacksToMatch = async (): Promise<PaybackToMatch[]> => {
+  const payments = await loadUnreviewedVenmoPayments();
+  if (payments.length === 0) return [];
+
+  const earliest = payments.reduce((min, p) => (p.date < min ? p.date : min), payments[0].date);
+  const unsettled = await loadUnsettledSplits(shiftDate(earliest, -DEFAULT_LOOKBACK_DAYS));
+  const parentIds = [...new Set(unsettled.map((s) => s.transactionId))];
+  const parents = await selectInBatches<{ id: string; merchant_display_name: string | null; merchant_name: string }>(parentIds, (ids) =>
+    supabase.from('transactions').select('id, merchant_display_name, merchant_name').in('id', ids),
+  );
+  const nameById = new Map(parents.map((p) => [p.id, p.merchant_display_name || p.merchant_name]));
+
+  return payments.map((payment) => {
+    const ranked: RankedSuggestion<UnsettledSplit>[] = rankSettlementSuggestions(
+      { amount: payment.amount, date: payment.date, merchantName: payment.merchantName },
+      unsettled,
+    );
+    const top = ranked[0];
+    // Only guess a split close in time that the sender's name or amount points to.
+    if (!top || !top.withinWindow || (!top.namesSender && !top.exactAmount)) return { ...payment, guess: null };
+    const exactNamed = ranked.filter((r) => r.namesSender && r.exactAmount);
+    return {
+      ...payment,
+      guess: {
+        splitId: top.split.splitId,
+        transactionId: top.split.transactionId,
+        purchaseDescription: nameById.get(top.split.transactionId) ?? '',
+        splitDescription: top.split.splitDescription,
+        remainingAmount: top.split.remainingAmount,
+        confident: exactNamed.length === 1 && exactNamed[0] === top,
+      },
     };
   });
 };
