@@ -18,7 +18,7 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-plaid-link": "^4.1.1",
-    "react-router-dom": "^7.11.0",
+    "react-router-dom": "^7.18.7",
     "recharts": "^3.6.0"
   },
   "devDependencies": {
@@ -37,7 +37,7 @@
     "tailwindcss": "^4.1.18",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.4",
-    "vite": "^7.2.4",
-    "vitest": "^4.0.18"
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
   }
 }
