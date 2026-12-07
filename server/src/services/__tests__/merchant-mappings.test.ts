@@ -129,14 +129,24 @@ describe('loadManuallyTypedIds', () => {
 
 describe('resolveTransactionType', () => {
   it('prefers the type the user saved for the merchant', () => {
-    expect(resolveTransactionType('transfer', mapping())).toBe('expense');
+    expect(resolveTransactionType('transfer', mapping(), 25)).toBe('expense');
+    expect(resolveTransactionType('expense', mapping({ default_transaction_type: 'transfer' }), 25)).toBe('transfer');
+  });
+
+  it('turns an expense rule into a return when money comes back (a refund)', () => {
+    expect(resolveTransactionType('return', mapping({ default_transaction_type: 'expense' }), -43.54)).toBe('return');
+  });
+
+  it('turns a return rule into an expense when money goes out', () => {
+    expect(resolveTransactionType('expense', mapping({ default_transaction_type: 'return' }), 30)).toBe('expense');
+    expect(resolveTransactionType('transfer', mapping({ default_transaction_type: 'return' }), -135.01)).toBe('return');
   });
 
   it('keeps the detected type when the mapping has no saved type', () => {
-    expect(resolveTransactionType('transfer', mapping({ default_transaction_type: null }))).toBe('transfer');
+    expect(resolveTransactionType('transfer', mapping({ default_transaction_type: null }), 25)).toBe('transfer');
   });
 
   it('keeps the detected type when there is no mapping', () => {
-    expect(resolveTransactionType('transfer', undefined)).toBe('transfer');
+    expect(resolveTransactionType('transfer', undefined, 25)).toBe('transfer');
   });
 });

@@ -36,7 +36,7 @@ interface NewRowContext {
 export const buildNewTransactionRow = (tx: PlaidTransaction, { accountId, accountType, isVenmo, mapping, categoryMap }: NewRowContext) => {
   const plaidPFC = tx.personal_finance_category as PlaidPFC | undefined;
   const texts = [tx.merchant_name || '', tx.name || '', tx.original_description || ''];
-  const transactionType = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping);
+  const transactionType = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping, tx.amount);
 
   let categoryId: string | null = null;
   let needsReview = false;
@@ -118,7 +118,7 @@ export const buildTransactionUpdate = (tx: PlaidTransaction, { accountId, accoun
   };
 
   if (!typeLocked) {
-    update.transaction_type = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping);
+    update.transaction_type = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping, tx.amount);
   }
 
   // merchant_display_name is user editable and wins in the UI, so only refresh it while it still

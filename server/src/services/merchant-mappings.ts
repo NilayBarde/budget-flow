@@ -41,12 +41,21 @@ export const loadMerchantMappings = async (): Promise<MerchantMappingLookup> => 
 };
 
 /**
- * A type the user previously set for this merchant always wins over pattern detection.
+ * A type the user previously set for this merchant always wins over pattern detection, with one
+ * exception: "expense" and "return" describe a purchase and its refund, so a rule naming either
+ * follows the direction of the money. Without that, an "Amazon is an expense" rule turned every
+ * Amazon refund into spending.
  */
 export const resolveTransactionType = (
   detectedType: TransactionType,
   mapping: MerchantMapping | undefined,
-): TransactionType => mapping?.default_transaction_type || detectedType;
+  amount: number,
+): TransactionType => {
+  const ruleType = mapping?.default_transaction_type;
+  if (!ruleType) return detectedType;
+  if (ruleType === 'expense' || ruleType === 'return') return amount < 0 ? 'return' : 'expense';
+  return ruleType;
+};
 
 // Plaid transaction IDs are ~40 chars; batching keeps the generated query URL from
 // growing unbounded on large historical syncs.

@@ -1,4 +1,4 @@
-import { SPENDING_PFC_PRIMARY, type TransactionType } from './transaction-type.js';
+import { SPENDING_PFC_PRIMARY, type TransactionType, STATEMENT_CREDIT_WORDS } from './transaction-type.js';
 
 // Paying a credit card shows up twice: money leaves a bank account and the same amount lands on
 // the card. Both rows are one transfer, whatever Plaid categorized them as (a rent payment
@@ -44,14 +44,6 @@ const isLockedNonTransfer = (row: PairingRow): boolean =>
 // Includes run together forms such as CRCARDPMT and DIRECTPAY.
 const PAYMENT_WORDS = /\b(payment|epay(?:ment)?|autopay|auto[- ]?pay|direct\s*pay|thank\s*you)\b|\w*(?:pmt|pymt)\b/i;
 
-// Wording of a credit that is not a payment, even when it also says "payment" ("Payment
-// Protection Credit", "Reward Payment"). A bare "credit" counts, but "credit card", "credit crd",
-// "credit union", "Credit One" and "credit payment" name the card or the payment itself, and an
-// issuer called "Rewards" is only a refund when it says reward payment (singular), points, a
-// redemption or a credit.
-const NOT_A_PAYMENT_WORDS =
-  /\b(refund|reversal|cashback|bonus|adjustment|adj|protection|dispute)\b|\breward\s+payment\b|\brewards?\s+(?:points?|redemption|credit|statement)\b|\bstatement\s+credit\b|\bcredit\b(?!\s*-?\s*(?:card|crd|union|one|bank|payment|pmt|autopay)\b)/i;
-
 // Money arriving on a card is not necessarily a payment: refunds and statement credits also
 // look like that. Plaid's loan payment category settles it in favor of a payment, and so does a
 // hand typed transfer. Otherwise it needs positive evidence (already a transfer, a Plaid transfer
@@ -61,7 +53,7 @@ const isPaymentLeg = (card: PairingRow): boolean => {
   if (card.type_manually_set) return true;
   if (card.plaid_primary && SPENDING_PFC_PRIMARY.includes(card.plaid_primary)) return false;
   if (card.plaid_primary === 'LOAN_PAYMENTS') return true;
-  if (NOT_A_PAYMENT_WORDS.test(card.description ?? '')) return false;
+  if (STATEMENT_CREDIT_WORDS.test(card.description ?? '')) return false;
   return (
     card.transaction_type === 'transfer' ||
     card.plaid_primary === 'TRANSFER_IN' ||

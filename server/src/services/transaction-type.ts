@@ -43,13 +43,6 @@ export const GAMBLING_OPERATOR_PATTERNS = [
 export const isGamblingOperator = (texts: (string | null | undefined)[]): boolean =>
   texts.some((text) => Boolean(text) && GAMBLING_OPERATOR_PATTERNS.some((pattern) => pattern.test(text as string)));
 
-// Wording used when paying a bill to a merchant (utility, phone, insurance). Plaid's
-// spending category is more reliable than these, so they yield to it. Every other
-// transfer pattern (card payments, autopay, Zelle, ACH pmt, ...) describes money moving
-// between accounts, and Plaid sometimes mislabels those (e.g. a "Bilt Card - PMT" card
-// payment comes back as RENT_AND_UTILITIES), so those keep winning over Plaid.
-const BILL_PAY_PATTERNS = [/bill\s*pay/i, /billpay/i, /direct\s*debit/i];
-
 // Transfer detection patterns
 export const TRANSFER_PATTERNS = [
   /credit\s*card[- ]?auto[- ]?pay/i,
@@ -69,7 +62,6 @@ export const TRANSFER_PATTERNS = [
   /\btransfer\b/i,
   /wire\s*transfer/i,
   /^payment$/i,
-  ...BILL_PAY_PATTERNS,
   /loan\s*payment/i,
   /mortgage\s*payment/i,
   /\bpmt\b/i,
@@ -89,12 +81,9 @@ export const TRANSFER_PATTERNS = [
 // (TRANSFER_IN, TRANSFER_OUT, LOAN_PAYMENTS).
 const TRANSFER_PFC_PRIMARY_PATTERN = /^(TRANSFER|LOAN)/;
 
-// Plaid PFC primaries that unambiguously describe spending. When Plaid reports one of
-// these, bill-pay wording must not reclassify the row (e.g. "CONED BILL PAYMENT" is a
-// utility bill, not a transfer). Vague primaries (OTHER, TRANSFER_*, LOAN_PAYMENTS,
-// BANK_FEES, INCOME) are deliberately excluded and still go through the patterns.
-// Card payment and other account-to-account patterns still win over these categories.
-// Only the bill-pay patterns are skipped when a spending category is present.
+// Plaid PFC primaries that unambiguously describe spending. Vague primaries (OTHER,
+// TRANSFER_*, LOAN_PAYMENTS, BANK_FEES, INCOME) are deliberately excluded. Card payment and
+// other account-to-account patterns still win over these categories.
 export const SPENDING_PFC_PRIMARY = [
   'FOOD_AND_DRINK',
   'GENERAL_MERCHANDISE',
@@ -119,6 +108,14 @@ const INTEREST_PATTERN =
   /\b(january|february|march|april|may|june|july|august|september|october|november|december|monthly|quarterly)\s+interest\b|\binterest\s+(paid|payment|earned|credit|income)\b|\bpaid_interest\b/i;
 // Text that says money moved between accounts even though it mentions interest.
 const INTEREST_TRANSFER_PATTERN = /\btransfer\b|\bxfer\b/i;
+
+// Wording of a credit that is not a payment, even when it also says "payment" ("Payment
+// Protection Credit", "Reward Payment"). A bare "credit" counts, but "credit card", "credit crd",
+// "credit union", "Credit One" and "credit payment" name the card or the payment itself, and an
+// issuer called "Rewards" is only a refund when it says reward payment (singular), points, a
+// redemption or a credit.
+export const STATEMENT_CREDIT_WORDS =
+  /\b(refund|reversal|cashback|bonus|adjustment|adj|protection|dispute)\b|\breward\s+payment\b|\brewards?\s+(?:points?|redemption|credit|statement)\b|\bstatement\s+credit\b|\bcredit\b(?!\s*-?\s*(?:card|crd|union|one|bank|payment|pmt|autopay)\b)/i;
 
 export const isCreditCardAccount = (accountType?: string | null): boolean =>
   Boolean(accountType && /credit/i.test(accountType));
@@ -148,7 +145,7 @@ export const venmoAccountIdsFrom = (
 /**
  * Detect transaction type based on amount and patterns.
  *
- * Priority: interest earned > transfers (bill-pay wording yields to a Plaid spending category) > betting sites > investments >
+ * Priority: interest earned > card statement credits > transfers > betting sites > investments >
  * Plaid PFC (skipped for a Venmo account's own TRANSFER_IN/TRANSFER_OUT — see `isVenmo`) > amount sign
  *
  * @param amount - Transaction amount (positive = expense, negative = money in)
@@ -167,9 +164,9 @@ export const detectTransactionType = (
   const hasSpendingCategory = Boolean(
     plaidPFC?.primary && SPENDING_PFC_PRIMARY.includes(plaidPFC.primary),
   );
-  const transferPatterns = hasSpendingCategory
-    ? TRANSFER_PATTERNS.filter((pattern) => !BILL_PAY_PATTERNS.includes(pattern))
-    : TRANSFER_PATTERNS;
+  // Bill pay wording ("CONED BILL PAYMENT") is not in the list: a bill paid to a merchant is
+  // spending, and Plaid's category or the amount sign already says so.
+  const transferPatterns = TRANSFER_PATTERNS;
 
   // Interest earned is income, even when the bank's wording also looks like a transfer. Money in
   // only, and not on a credit card, where an interest credit is a refunded charge (a return).
@@ -180,6 +177,17 @@ export const detectTransactionType = (
     !texts.some((text) => INTEREST_TRANSFER_PATTERN.test(text))
   ) {
     return 'income';
+  }
+
+  // A statement credit on a card (an Amex Resy or Equinox credit) is money back for spending, even
+  // when Plaid files it as a transfer in. Plaid's loan payment category means a real card payment.
+  if (
+    amount < 0 &&
+    isCreditCardAccount(accountType) &&
+    plaidPFC?.primary !== 'LOAN_PAYMENTS' &&
+    texts.some((text) => STATEMENT_CREDIT_WORDS.test(text))
+  ) {
+    return 'return';
   }
 
   // Check for TRANSFERS before investments
@@ -199,7 +207,10 @@ export const detectTransactionType = (
   const matchesInvestmentPattern = texts.some((text) =>
     INVESTMENT_PATTERNS.some((pattern) => pattern.test(text)),
   );
-  if (matchesInvestmentPattern) return 'investment';
+  // Money arriving in a cash account from a brokerage (selling shares, moving cash out) is the
+  // user's own money changing accounts, not a new investment.
+  const fromBrokerageToCash = amount < 0 && isCashAccount(accountType);
+  if (matchesInvestmentPattern) return fromBrokerageToCash ? 'transfer' : 'investment';
 
   // Check Plaid's personal_finance_category
   const pfcPrimary = plaidPFC?.primary;
@@ -211,7 +222,7 @@ export const detectTransactionType = (
     pfcDetailed?.includes('INVESTMENT') ||
     (pfcDetailed?.includes('RETIREMENT') && pfcPrimary !== 'INCOME')
   ) {
-    return 'investment';
+    return fromBrokerageToCash ? 'transfer' : 'investment';
   }
 
   // A Venmo account's ordinary P2P activity carries the same TRANSFER_IN/TRANSFER_OUT primary as
