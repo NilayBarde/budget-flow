@@ -275,6 +275,34 @@ describe('detectTransactionType', () => {
 
   // ── Amount sign logic ─────────────────────────────────────────────────
 
+  describe('interest earned', () => {
+    it('is income even when the wording matches a transfer pattern (Wealthfront emergency fund)', () => {
+      expect(
+        detectTransactionType(-66.05, ['November interest (Emergency fund) Money in CASH_CATEGORY'], { primary: 'TRANSFER_IN' }, 'cash management'),
+      ).toBe('income');
+    });
+
+    it('is income for a plain interest payment', () => {
+      expect(detectTransactionType(-0.17, ['Monthly Interest Paid'], null, 'checking')).toBe('income');
+    });
+
+    it('leaves Wealthfront internal moves without interest as transfers', () => {
+      expect(detectTransactionType(-500, ['Money in CASH_CATEGORY'], { primary: 'TRANSFER_IN' }, 'cash management')).toBe('transfer');
+    });
+
+    it('is not income on a credit card, where an interest credit is a refunded charge', () => {
+      expect(detectTransactionType(-12.5, ['INTEREST CHARGE REVERSAL'], null, 'credit card')).toBe('return');
+    });
+
+    it('is not income when money leaves', () => {
+      expect(detectTransactionType(12.5, ['INTEREST CHARGE ON PURCHASES'], null, 'credit card')).toBe('expense');
+    });
+
+    it('stays a transfer when the text also says transfer', () => {
+      expect(detectTransactionType(-200, ['Transfer from Interest Checking'], null, 'checking')).toBe('transfer');
+    });
+  });
+
   describe('amount sign logic', () => {
     it('positive amount with no patterns = expense', () => {
       expect(detectTransactionType(25.99, ['Target'])).toBe('expense');

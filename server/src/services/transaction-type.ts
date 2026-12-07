@@ -109,6 +109,13 @@ export const SPENDING_PFC_PRIMARY = [
   'HOME_IMPROVEMENT',
 ];
 
+// Interest paid to the user. Wealthfront labels its emergency-fund interest "October interest
+// (Emergency fund) Money in CASH_CATEGORY", which also matches the "money in cash" transfer
+// pattern (kept for Wealthfront's own internal moves), so interest is checked before transfers.
+const INTEREST_PATTERN = /\binterest\b/i;
+// Text that says money moved between accounts even though it mentions interest.
+const INTEREST_TRANSFER_PATTERN = /\btransfer\b|\bxfer\b/i;
+
 export const isCreditCardAccount = (accountType?: string | null): boolean =>
   Boolean(accountType && /credit/i.test(accountType));
 
@@ -137,7 +144,7 @@ export const venmoAccountIdsFrom = (
 /**
  * Detect transaction type based on amount and patterns.
  *
- * Priority: transfers (bill-pay wording yields to a Plaid spending category) > betting sites > investments >
+ * Priority: interest earned > transfers (bill-pay wording yields to a Plaid spending category) > betting sites > investments >
  * Plaid PFC (skipped for a Venmo account's own TRANSFER_IN/TRANSFER_OUT — see `isVenmo`) > amount sign
  *
  * @param amount - Transaction amount (positive = expense, negative = money in)
@@ -159,6 +166,17 @@ export const detectTransactionType = (
   const transferPatterns = hasSpendingCategory
     ? TRANSFER_PATTERNS.filter((pattern) => !BILL_PAY_PATTERNS.includes(pattern))
     : TRANSFER_PATTERNS;
+
+  // Interest earned is income, even when the bank's wording also looks like a transfer. Money in
+  // only, and not on a credit card, where an interest credit is a refunded charge (a return).
+  if (
+    amount < 0 &&
+    !isCreditCardAccount(accountType) &&
+    texts.some((text) => INTEREST_PATTERN.test(text)) &&
+    !texts.some((text) => INTEREST_TRANSFER_PATTERN.test(text))
+  ) {
+    return 'income';
+  }
 
   // Check for TRANSFERS before investments
   const matchesTransferPattern = texts.some((text) =>
