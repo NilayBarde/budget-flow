@@ -76,12 +76,14 @@ export const SplitTransactionModal = ({ isOpen, onClose, transaction }: SplitTra
   const handleSave = async () => {
     if (!transaction || !totalsMatch || !hasAtLeastOnePerson) return;
 
+    // Your portion is saved even at $0 (someone repays the whole purchase): a payback that is a
+    // little short or over needs that row to take the difference.
     const splitData = [
-      { amount: myAmountNum, description: MY_PORTION_DESCRIPTION, is_my_share: true },
+      { amount: Math.max(myAmountNum, 0), description: MY_PORTION_DESCRIPTION, is_my_share: true },
       ...people
         .filter(p => (parseFloat(p.amount) || 0) > 0)
         .map(p => ({ amount: parseFloat(p.amount), description: p.name.trim() || 'Other', is_my_share: false })),
-    ].filter(s => s.amount > 0);
+    ];
 
     await createSplit.mutateAsync({ transactionId: transaction.id, splits: splitData });
 

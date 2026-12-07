@@ -88,6 +88,26 @@ describe('SplitTransactionModal — new split with multiple named people', () =>
     });
   });
 
+  it('keeps a $0 "Your portion" when someone else covers the whole purchase', async () => {
+    render(<SplitTransactionModal isOpen onClose={vi.fn()} transaction={unsplitTransaction} />);
+
+    fireEvent.change(screen.getAllByPlaceholderText('0.00')[0], { target: { value: '0' } });
+    fireEvent.change(screen.getAllByLabelText('Name')[0], { target: { value: 'Natalie' } });
+    fireEvent.change(screen.getAllByPlaceholderText('0.00')[1], { target: { value: '45.71' } });
+
+    fireEvent.click(screen.getByText('Save Split'));
+
+    await waitFor(() => {
+      expect(state.createMutate).toHaveBeenCalledWith({
+        transactionId: 'txn-1',
+        splits: [
+          { amount: 0, description: 'Your portion', is_my_share: true },
+          { amount: 45.71, description: 'Natalie', is_my_share: false },
+        ],
+      });
+    });
+  });
+
   it('disables Save and shows a mismatch message when portions do not add up', () => {
     render(<SplitTransactionModal isOpen onClose={vi.fn()} transaction={unsplitTransaction} />);
 
