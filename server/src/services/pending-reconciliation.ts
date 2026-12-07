@@ -21,6 +21,17 @@ interface PendingRow {
   needs_review: boolean;
   split_dismissed: boolean | null;
   splits: (SplitInput & { id: string })[] | null;
+  transaction_type?: string | null;
+  type_manually_set?: boolean | null;
+  type_source?: string | null;
+  date?: string | null;
+  date_manually_set?: boolean | null;
+  is_recurring?: boolean | null;
+  possible_duplicate_dismissed?: boolean | null;
+  is_venmo_settlement?: boolean | null;
+  pre_settlement_type?: string | null;
+  venmo_settlement_dismissed?: boolean | null;
+  paired_transaction_id?: string | null;
 }
 
 /**
@@ -46,7 +57,7 @@ export async function reconcilePendingTransaction(
 
   const { data: pending, error: lookupError } = await supabase
     .from('transactions')
-    .select('id, amount, category_id, notes, merchant_display_name, merchant_name, is_split, needs_review, split_dismissed, splits:transaction_splits(id, amount, description, is_my_share)')
+    .select('id, amount, category_id, notes, merchant_display_name, merchant_name, is_split, needs_review, split_dismissed, transaction_type, type_manually_set, type_source, date, date_manually_set, is_recurring, possible_duplicate_dismissed, is_venmo_settlement, pre_settlement_type, venmo_settlement_dismissed, paired_transaction_id, splits:transaction_splits(id, amount, description, is_my_share)')
     .eq('plaid_transaction_id', pendingPlaidTxId)
     .maybeSingle();
 
@@ -72,6 +83,28 @@ export async function reconcilePendingTransaction(
   // auto-cleaned form), so we don't clobber the posted row's own clean name.
   if (p.merchant_display_name && p.merchant_display_name !== cleanMerchantName(p.merchant_name)) {
     updates.merchant_display_name = p.merchant_display_name;
+  }
+  // A type the user set (or a payback link set) is a decision about the purchase, like its category.
+  if (p.type_manually_set) {
+    updates.transaction_type = p.transaction_type;
+    updates.type_manually_set = true;
+    updates.type_source = p.type_source ?? 'user';
+  }
+  // A date the user moved (a charge counted in another month) stays moved.
+  if (p.date_manually_set && p.date) {
+    updates.date = p.date;
+    updates.date_manually_set = true;
+  }
+  if (p.is_recurring) updates.is_recurring = true;
+  if (p.possible_duplicate_dismissed) updates.possible_duplicate_dismissed = true;
+  if (p.venmo_settlement_dismissed) updates.venmo_settlement_dismissed = true;
+  // A payment linked as a payback while pending: the posted row takes over the link (its settlement
+  // rows move below). A trigger sets type_source to payback when is_venmo_settlement turns on.
+  if (p.is_venmo_settlement) {
+    updates.is_venmo_settlement = true;
+    updates.transaction_type = p.transaction_type;
+    updates.pre_settlement_type = p.pre_settlement_type ?? null;
+    updates.category_id = null;
   }
   // Every write below throws on failure. The pending row is deleted last, and with it the only copy
   // of the user's splits and tags, so nothing may fail quietly before that point. A thrown error
@@ -189,7 +222,36 @@ export async function reconcilePendingTransaction(
     if (error) throw error;
   }
 
-  // 4) Remove the superseded pending row (its splits/tags cascade via FK; its repayments moved above).
+  // 4) Rows that point at the pending row by id would be deleted with it (payback links and the extra
+  // income or netted expense rows they added) or lose their link (a transfer partner), so they move
+  // to the posted row first. Each move is keyed on the pending id, so a retry repeats it harmlessly.
+  if (p.is_venmo_settlement) {
+    const { error: linkError } = await supabase
+      .from('transaction_split_settlements')
+      .update({ venmo_transaction_id: postedLocalId })
+      .eq('venmo_transaction_id', p.id);
+    if (linkError) throw linkError;
+    const { error: extraError } = await supabase
+      .from('transactions')
+      .update({ settlement_extra_of: postedLocalId })
+      .eq('settlement_extra_of', p.id);
+    if (extraError) throw extraError;
+  }
+  if (p.paired_transaction_id) {
+    const { error: pairError } = await supabase
+      .from('transactions')
+      .update({ paired_transaction_id: p.paired_transaction_id })
+      .eq('id', postedLocalId);
+    if (pairError) throw pairError;
+    const { error: backError } = await supabase
+      .from('transactions')
+      .update({ paired_transaction_id: postedLocalId })
+      .eq('id', p.paired_transaction_id)
+      .eq('paired_transaction_id', p.id);
+    if (backError) throw backError;
+  }
+
+  // 5) Remove the superseded pending row (its splits/tags cascade via FK; its repayments moved above).
   const { error: deleteError } = await supabase.from('transactions').delete().eq('id', p.id);
   if (deleteError) throw deleteError;
   return true;

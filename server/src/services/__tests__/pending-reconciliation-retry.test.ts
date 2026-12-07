@@ -323,4 +323,52 @@ describe('reconcilePendingTransaction', () => {
     expect(await reconcilePendingTransaction('posted-row', 50, null)).toBe(false);
     expect(db.ops).toEqual([]);
   });
+
+  describe('decisions made while the charge was pending', () => {
+    const plain = { id: 'pending-row', amount: 40, category_id: null, notes: null, merchant_display_name: null, merchant_name: 'Cafe', is_split: false, needs_review: false, splits: [] };
+    const carried = () => opsOf('transactions', 'update').find(o => o.filters.some(([c, v]) => c === 'id' && v === 'posted-row'))?.payload as Record<string, unknown>;
+    const deleteIndex = () => db.ops.findIndex(o => o.table === 'transactions' && o.op === 'delete');
+
+    it('keeps a type the user set, and the record that they set it', async () => {
+      db.pending = { ...plain, transaction_type: 'transfer', type_manually_set: true, type_source: 'user' };
+      await reconcilePendingTransaction('posted-row', 40, 'plaid-pending');
+      expect(carried()).toMatchObject({ transaction_type: 'transfer', type_manually_set: true, type_source: 'user' });
+    });
+
+    it('leaves a detected type to the posted row', async () => {
+      db.pending = { ...plain, transaction_type: 'expense', type_manually_set: false, type_source: 'plaid' };
+      await reconcilePendingTransaction('posted-row', 40, 'plaid-pending');
+      expect(carried() ?? {}).not.toHaveProperty('transaction_type');
+    });
+
+    it('keeps a date moved by hand, and the recurring, duplicate and not a payback marks', async () => {
+      db.pending = { ...plain, date: '2026-12-01', date_manually_set: true, is_recurring: true, possible_duplicate_dismissed: true, venmo_settlement_dismissed: true };
+      await reconcilePendingTransaction('posted-row', 40, 'plaid-pending');
+      expect(carried()).toMatchObject({ date: '2026-12-01', date_manually_set: true, is_recurring: true, possible_duplicate_dismissed: true, venmo_settlement_dismissed: true });
+    });
+
+    it('moves a payback link and the rows it added to the posted row before deleting the pending one', async () => {
+      db.pending = { ...plain, amount: -98, transaction_type: 'transfer', type_manually_set: false, is_venmo_settlement: true, pre_settlement_type: 'return' };
+      await reconcilePendingTransaction('posted-row', -98, 'plaid-pending');
+
+      expect(carried()).toMatchObject({ is_venmo_settlement: true, transaction_type: 'transfer', pre_settlement_type: 'return', category_id: null });
+      const link = db.ops.findIndex(o => o.table === 'transaction_split_settlements' && o.op === 'update' && (o.payload as Record<string, unknown>).venmo_transaction_id === 'posted-row');
+      const extra = db.ops.findIndex(o => o.table === 'transactions' && o.op === 'update' && (o.payload as Record<string, unknown>).settlement_extra_of === 'posted-row');
+      expect(db.ops[link].filters).toEqual([['venmo_transaction_id', 'pending-row']]);
+      expect(db.ops[extra].filters).toEqual([['settlement_extra_of', 'pending-row']]);
+      expect(link).toBeLessThan(deleteIndex());
+      expect(extra).toBeLessThan(deleteIndex());
+    });
+
+    it('hands a transfer partner over to the posted row before deleting the pending one', async () => {
+      db.pending = { ...plain, paired_transaction_id: 'partner' };
+      await reconcilePendingTransaction('posted-row', 40, 'plaid-pending');
+
+      const toPosted = db.ops.findIndex(o => o.op === 'update' && (o.payload as Record<string, unknown>).paired_transaction_id === 'partner');
+      const back = db.ops.findIndex(o => o.op === 'update' && (o.payload as Record<string, unknown>).paired_transaction_id === 'posted-row');
+      expect(db.ops[back].filters).toEqual([['id', 'partner'], ['paired_transaction_id', 'pending-row']]);
+      expect(toPosted).toBeLessThan(deleteIndex());
+      expect(back).toBeLessThan(deleteIndex());
+    });
+  });
 });
