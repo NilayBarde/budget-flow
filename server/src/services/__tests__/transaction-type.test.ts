@@ -298,6 +298,21 @@ describe('detectTransactionType', () => {
       expect(detectTransactionType(12.5, ['INTEREST CHARGE ON PURCHASES'], null, 'credit card')).toBe('expense');
     });
 
+    it('is not income when an account named for interest sends money', () => {
+      expect(detectTransactionType(-500, ['Deposit from Interest Checking'], { primary: 'TRANSFER_IN' }, 'checking')).toBe('transfer');
+      // No transfer wording or category either, so it falls through to the amount sign as before.
+      expect(detectTransactionType(-500, ['Online Banking payment from INTEREST CHECKING 1234'], null, 'checking')).toBe('return');
+    });
+
+    it.each([
+      'December interest Interest PAID_INTEREST',
+      'January interest Interest payment PAID_INTEREST',
+      'February interest (Emergency fund) Money in CASH_CATEGORY',
+      'Monthly Interest Paid',
+    ])('recognizes the payout wording "%s"', (text) => {
+      expect(detectTransactionType(-10, [text], null, 'savings')).toBe('income');
+    });
+
     it('stays a transfer when the text also says transfer', () => {
       expect(detectTransactionType(-200, ['Transfer from Interest Checking'], null, 'checking')).toBe('transfer');
     });

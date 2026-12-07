@@ -112,7 +112,11 @@ export const SPENDING_PFC_PRIMARY = [
 // Interest paid to the user. Wealthfront labels its emergency-fund interest "October interest
 // (Emergency fund) Money in CASH_CATEGORY", which also matches the "money in cash" transfer
 // pattern (kept for Wealthfront's own internal moves), so interest is checked before transfers.
-const INTEREST_PATTERN = /\binterest\b/i;
+// Matches how a payout is worded ("November interest", "Interest payment", "Monthly Interest
+// Paid", Plaid's PAID_INTEREST), not just the word: "Deposit from Interest Checking" names an
+// account, and that is a transfer between the user's own accounts.
+const INTEREST_PATTERN =
+  /\b(january|february|march|april|may|june|july|august|september|october|november|december|monthly|quarterly)\s+interest\b|\binterest\s+(paid|payment|earned|credit|income)\b|\bpaid_interest\b/i;
 // Text that says money moved between accounts even though it mentions interest.
 const INTEREST_TRANSFER_PATTERN = /\btransfer\b|\bxfer\b/i;
 
