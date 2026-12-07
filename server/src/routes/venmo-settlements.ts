@@ -2,21 +2,31 @@ import { Router, type Response } from 'express';
 import { supabase } from '../db/supabase.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
-  loadUnsettledSplits,
+  CashSettlementNotFoundError,
+  getSettlementSuggestions,
   linkVenmoSettlement,
+  loadRepaymentsForTransaction,
+  loadUnreviewedVenmoPayments,
+  loadUnsettledSplits,
+  previewCashSettlement,
+  previewVenmoSettlement,
+  recordCashSettlement,
+  removeCashSettlement,
+  setVenmoPaymentDismissed,
   unlinkVenmoSettlement,
   VenmoSettlementValidationError,
   VenmoTransactionNotFoundError,
 } from '../services/venmo-settlement-reconciliation.js';
+import type { LinkAllocation } from '../services/venmo-settlement-plan.js';
 
 const router = Router();
 
 /**
- * Answers a known link/unlink failure (missing transaction → 404, invalid request → 400) and
- * reports whether it did. Anything else, such as a database error, is left for the global 500.
+ * Answers a known failure (missing record → 404, invalid request → 400) and reports whether it
+ * did. Anything else, such as a database error, is left for the global 500.
  */
 const sendSettlementError = (res: Response, error: unknown): boolean => {
-  if (error instanceof VenmoTransactionNotFoundError) {
+  if (error instanceof VenmoTransactionNotFoundError || error instanceof CashSettlementNotFoundError) {
     res.status(404).json({ message: error.message });
     return true;
   }
@@ -25,6 +35,37 @@ const sendSettlementError = (res: Response, error: unknown): boolean => {
     return true;
   }
   return false;
+};
+
+/** Runs `work`, answering known settlement errors; anything else goes to the global handler. */
+const withSettlementErrors = async (res: Response, work: () => Promise<void>): Promise<void> => {
+  try {
+    await work();
+  } catch (error) {
+    if (sendSettlementError(res, error)) return;
+    throw error;
+  }
+};
+
+/** Reads `allocations` from a body, or answers 400 and returns null. */
+const parseAllocations = (res: Response, body: unknown): LinkAllocation[] | null => {
+  const { allocations } = (body ?? {}) as { allocations?: unknown };
+  const valid =
+    Array.isArray(allocations) &&
+    allocations.length > 0 &&
+    allocations.every(
+      (a) =>
+        a &&
+        typeof a.splitId === 'string' &&
+        typeof a.amount === 'number' &&
+        Number.isFinite(a.amount) &&
+        (a.stillOwesRest === undefined || typeof a.stillOwesRest === 'boolean'),
+    );
+  if (!valid) {
+    res.status(400).json({ message: 'allocations must be a list of { splitId, amount, stillOwesRest? }' });
+    return null;
+  }
+  return allocations as LinkAllocation[];
 };
 
 // Pending settlements, with the parent transaction's description for display.
@@ -52,6 +93,7 @@ router.get(
         splitId: s.splitId,
         transactionId: s.transactionId,
         description: descriptionById.get(s.transactionId) ?? '',
+        splitDescription: s.splitDescription,
         date: s.date,
         remainingAmount: s.remainingAmount,
       })),
@@ -59,34 +101,114 @@ router.get(
   }),
 );
 
+// Incoming Venmo payments that might repay a split and have not been linked or dismissed.
+router.get(
+  '/unreviewed',
+  asyncHandler(async (_req, res) => {
+    res.json(await loadUnreviewedVenmoPayments());
+  }),
+);
+
+// Every repayment (Venmo and cash) recorded against a purchase's splits.
+router.get(
+  '/transactions/:transactionId/repayments',
+  asyncHandler(async (req, res) => {
+    res.json(await loadRepaymentsForTransaction(req.params.transactionId));
+  }),
+);
+
+router.post(
+  '/cash/preview',
+  asyncHandler(async (req, res) => {
+    const allocations = parseAllocations(res, req.body);
+    if (!allocations) return;
+    if (allocations.length !== 1) return res.status(400).json({ message: 'A cash repayment is for one split' });
+    await withSettlementErrors(res, async () => {
+      res.json(await previewCashSettlement(allocations[0]));
+    });
+  }),
+);
+
+router.post(
+  '/cash',
+  asyncHandler(async (req, res) => {
+    const allocations = parseAllocations(res, req.body);
+    if (!allocations) return;
+    if (allocations.length !== 1) return res.status(400).json({ message: 'A cash repayment is for one split' });
+    await withSettlementErrors(res, async () => {
+      res.status(201).json(await recordCashSettlement(allocations[0]));
+    });
+  }),
+);
+
+router.delete(
+  '/cash/:settlementId',
+  asyncHandler(async (req, res) => {
+    await withSettlementErrors(res, async () => {
+      await removeCashSettlement(req.params.settlementId);
+      res.status(204).send();
+    });
+  }),
+);
+
+router.get(
+  '/:venmoTransactionId/suggestions',
+  asyncHandler(async (req, res) => {
+    await withSettlementErrors(res, async () => {
+      res.json(await getSettlementSuggestions(req.params.venmoTransactionId));
+    });
+  }),
+);
+
+router.post(
+  '/:venmoTransactionId/preview',
+  asyncHandler(async (req, res) => {
+    const allocations = parseAllocations(res, req.body);
+    if (!allocations) return;
+    await withSettlementErrors(res, async () => {
+      res.json(await previewVenmoSettlement(req.params.venmoTransactionId, allocations));
+    });
+  }),
+);
+
 router.post(
   '/:venmoTransactionId/link',
   asyncHandler(async (req, res) => {
-    const { venmoTransactionId } = req.params;
-    const { splitIds } = req.body as { splitIds?: string[] };
-    if (!Array.isArray(splitIds) || splitIds.length === 0) {
-      return res.status(400).json({ message: 'splitIds is required' });
-    }
-    try {
-      await linkVenmoSettlement(venmoTransactionId, splitIds);
-    } catch (error) {
-      if (sendSettlementError(res, error)) return;
-      throw error;
-    }
-    res.status(204).send();
+    const allocations = parseAllocations(res, req.body);
+    if (!allocations) return;
+    await withSettlementErrors(res, async () => {
+      res.json(await linkVenmoSettlement(req.params.venmoTransactionId, allocations));
+    });
+  }),
+);
+
+router.post(
+  '/:venmoTransactionId/dismiss',
+  asyncHandler(async (req, res) => {
+    await withSettlementErrors(res, async () => {
+      await setVenmoPaymentDismissed(req.params.venmoTransactionId, true);
+      res.status(204).send();
+    });
+  }),
+);
+
+router.delete(
+  '/:venmoTransactionId/dismiss',
+  asyncHandler(async (req, res) => {
+    await withSettlementErrors(res, async () => {
+      await setVenmoPaymentDismissed(req.params.venmoTransactionId, false);
+      res.status(204).send();
+    });
   }),
 );
 
 router.delete(
   '/:venmoTransactionId',
   asyncHandler(async (req, res) => {
-    try {
+    await withSettlementErrors(res, async () => {
       await unlinkVenmoSettlement(req.params.venmoTransactionId);
-    } catch (error) {
-      if (sendSettlementError(res, error)) return;
-      throw error;
-    }
-    res.status(204).send();
+      res.status(204).send();
+    });
   }),
 );
 

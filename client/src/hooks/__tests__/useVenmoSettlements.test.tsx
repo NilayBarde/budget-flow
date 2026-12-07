@@ -50,10 +50,10 @@ describe('useLinkVenmoSettlement', () => {
     const { result, invalidatedKeys } = setup(() => useLinkVenmoSettlement());
 
     await act(async () => {
-      await result.current.mutateAsync({ venmoTransactionId: 'v1', splitIds: ['s1'] });
+      await result.current.mutateAsync({ venmoTransactionId: 'v1', allocations: [{ splitId: 's1', amount: 24 }] });
     });
 
-    expect(linkMock).toHaveBeenCalledWith('v1', ['s1']);
+    expect(linkMock).toHaveBeenCalledWith('v1', [{ splitId: 's1', amount: 24 }]);
     expect(invalidatedKeys()).toEqual(
       expect.arrayContaining(['venmo-settlements', 'transactions', 'stats', 'insights', 'budget-goals']),
     );

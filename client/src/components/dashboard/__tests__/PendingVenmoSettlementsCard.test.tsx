@@ -34,7 +34,7 @@ describe('PendingVenmoSettlementsCard', () => {
 
   it('lists an unsettled split with its description and remaining amount', () => {
     state.settlements = [
-      { splitId: 's1', transactionId: 't1', description: 'Dinner at Mia', date: '2026-08-01', remainingAmount: 25 },
+      { splitId: 's1', transactionId: 't1', description: 'Dinner at Mia', splitDescription: 'Matt V', date: '2026-08-01', remainingAmount: 25 },
     ];
 
     render(<PendingVenmoSettlementsCard />);

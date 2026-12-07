@@ -2,6 +2,7 @@ import { useState, useCallback, useMemo, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CheckSquare, X, Copy } from 'lucide-react';
 import { TransactionList, TransactionFilters, EditTransactionModal, SplitTransactionModal, BulkSplitModal, BulkActionBar, DuplicateReviewModal } from '../components/transactions';
+import { LinkRepaymentModal, PurchaseRepaymentsModal } from '../components/repayments';
 import { Button, ErrorState } from '../components/ui';
 import { useTransactions, useAccounts, useCategories, useTags, useBulkAddTagToTransactions, useBulkSetCategory, useDeleteTransaction, useBulkDeleteTransactions, useExpectedIncome, useDebouncedValue, usePrefetchAdjacentMonths, useMonthNavigation, usePendingVenmoSettlements } from '../hooks';
 import type { Category, Transaction, TransactionFilters as Filters, TransactionType } from '../types';
@@ -63,6 +64,8 @@ export const Transactions = () => {
   const [addedTagIds, setAddedTagIds] = useState<Set<string>>(new Set());
   const [appliedCategory, setAppliedCategory] = useState<Category | null>(null);
   const [showBulkSplitModal, setShowBulkSplitModal] = useState(false);
+  // A split purchase opens its repayments; an incoming payment opens what it repays.
+  const [repaymentsFor, setRepaymentsFor] = useState<Transaction | null>(null);
   const [showDuplicates, setShowDuplicates] = useState(false);
 
   // Debounce only the query key: the search input itself stays a controlled
@@ -357,6 +360,7 @@ export const Transactions = () => {
         onSelectionChange={handleSelectionChange}
         selectionMode={selectionMode}
         pendingSettlementAmountsByTransactionId={pendingSettlementAmountsByTransactionId}
+        onRepayments={setRepaymentsFor}
       />
       )}
 
@@ -396,6 +400,28 @@ export const Transactions = () => {
           splittingTransaction
         }
       />
+
+      {/* Mounted only while open: no idle queries, and each opening starts fresh. */}
+      {repaymentsFor?.is_split && (
+        <PurchaseRepaymentsModal
+          // Recording a repayment can resize splits; show the refetched row's splits.
+          transaction={allTransactions?.find(t => t.id === repaymentsFor.id) || repaymentsFor}
+          onClose={() => setRepaymentsFor(null)}
+        />
+      )}
+
+      {repaymentsFor && !repaymentsFor.is_split && (
+        <LinkRepaymentModal
+          payment={{
+            id: repaymentsFor.id,
+            amount: repaymentsFor.amount,
+            date: repaymentsFor.date,
+            name: repaymentsFor.merchant_display_name || repaymentsFor.merchant_name,
+            isLinked: Boolean(repaymentsFor.is_venmo_settlement),
+          }}
+          onClose={() => setRepaymentsFor(null)}
+        />
+      )}
 
       <BulkSplitModal
         isOpen={showBulkSplitModal}

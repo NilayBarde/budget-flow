@@ -1,5 +1,6 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import * as api from '../services/api';
+import type { RepaymentAllocation } from '../types';
 
 export const usePendingVenmoSettlements = () =>
   useQuery({
@@ -7,20 +8,42 @@ export const usePendingVenmoSettlements = () =>
     queryFn: api.getPendingVenmoSettlements,
   });
 
-// Linking and unlinking change the Venmo transaction's type (transfer vs. income/return), so every
-// total that counts by type goes stale too, not just the settlement list.
+export const useUnreviewedRepayments = () =>
+  useQuery({
+    queryKey: ['venmo-settlements', 'unreviewed'],
+    queryFn: api.getUnreviewedRepayments,
+  });
+
+export const useRepaymentSuggestions = (paymentId: string | null) =>
+  useQuery({
+    queryKey: ['venmo-settlements', 'suggestions', paymentId],
+    queryFn: () => api.getRepaymentSuggestions(paymentId as string),
+    enabled: Boolean(paymentId),
+  });
+
+export const useRepaymentsForTransaction = (transactionId: string | null) =>
+  useQuery({
+    queryKey: ['venmo-settlements', 'repayments', transactionId],
+    queryFn: () => api.getRepaymentsForTransaction(transactionId as string),
+    enabled: Boolean(transactionId),
+  });
+
+// Recording or removing a repayment changes a payment's type (transfer vs. return) and can resize
+// splits, so every total that counts by type or by share goes stale too, not just the settlement lists.
+const invalidateAfterRepaymentChange = (queryClient: QueryClient) => {
+  queryClient.invalidateQueries({ queryKey: ['venmo-settlements'] });
+  queryClient.invalidateQueries({ queryKey: ['transactions'] });
+  queryClient.invalidateQueries({ queryKey: ['stats'] });
+  queryClient.invalidateQueries({ queryKey: ['insights'] });
+  queryClient.invalidateQueries({ queryKey: ['budget-goals'] });
+};
+
 export const useLinkVenmoSettlement = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ venmoTransactionId, splitIds }: { venmoTransactionId: string; splitIds: string[] }) =>
-      api.linkVenmoSettlement(venmoTransactionId, splitIds),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['venmo-settlements'] });
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['stats'] });
-      queryClient.invalidateQueries({ queryKey: ['insights'] });
-      queryClient.invalidateQueries({ queryKey: ['budget-goals'] });
-    },
+    mutationFn: ({ venmoTransactionId, allocations }: { venmoTransactionId: string; allocations: RepaymentAllocation[] }) =>
+      api.linkVenmoSettlement(venmoTransactionId, allocations),
+    onSuccess: () => invalidateAfterRepaymentChange(queryClient),
   });
 };
 
@@ -28,12 +51,30 @@ export const useUnlinkVenmoSettlement = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (venmoTransactionId: string) => api.unlinkVenmoSettlement(venmoTransactionId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['venmo-settlements'] });
-      queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['stats'] });
-      queryClient.invalidateQueries({ queryKey: ['insights'] });
-      queryClient.invalidateQueries({ queryKey: ['budget-goals'] });
-    },
+    onSuccess: () => invalidateAfterRepaymentChange(queryClient),
+  });
+};
+
+export const useDismissRepayment = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (paymentId: string) => api.dismissRepayment(paymentId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['venmo-settlements'] }),
+  });
+};
+
+export const useRecordCashRepayment = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (allocation: RepaymentAllocation) => api.recordCashRepayment(allocation),
+    onSuccess: () => invalidateAfterRepaymentChange(queryClient),
+  });
+};
+
+export const useRemoveCashRepayment = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (settlementId: string) => api.removeCashRepayment(settlementId),
+    onSuccess: () => invalidateAfterRepaymentChange(queryClient),
   });
 };

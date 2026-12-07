@@ -129,9 +129,9 @@ const reconcileCardPayments = vi.fn(async () => undefined);
 vi.mock('../card-payment-reconciliation.js', () => ({
   reconcileCardPaymentsAfterSync: (...args: unknown[]) => (reconcileCardPayments as (...a: unknown[]) => unknown)(...args),
 }));
-const reconcileVenmoSettlements = vi.fn(async () => undefined);
+const healVenmoSettlements = vi.fn(async () => undefined);
 vi.mock('../venmo-settlement-reconciliation.js', () => ({
-  reconcileVenmoSettlementsAfterSync: (...args: unknown[]) => (reconcileVenmoSettlements as (...a: unknown[]) => unknown)(...args),
+  healVenmoSettlementsAfterSync: (...args: unknown[]) => (healVenmoSettlements as (...a: unknown[]) => unknown)(...args),
 }));
 
 const { buildNewTransactionRow, buildTransactionUpdate, applySyncResult } = await import('../sync-transactions.js');
@@ -889,22 +889,13 @@ describe('applySyncResult', () => {
       expect(reconcileCardPayments).toHaveBeenCalledWith({ sinceDate: null });
     });
 
-    it('never lets a first link auto-apply Venmo matches across all history', async () => {
-      reconcileVenmoSettlements.mockClear();
-
-      await apply(emptySync(), { reconcileSinceDate: null });
-
-      // No sinceDate means the matcher's own bounded default lookback; a null would mean no bound.
-      expect(reconcileVenmoSettlements).toHaveBeenCalledTimes(1);
-      expect(reconcileVenmoSettlements).toHaveBeenCalledWith({});
-    });
-
-    it('passes a real look back through to the Venmo matcher', async () => {
-      reconcileVenmoSettlements.mockClear();
+    it('runs the Venmo cleanup pass after every sync (it never links anything)', async () => {
+      healVenmoSettlements.mockClear();
 
       await apply(emptySync(), { reconcileSinceDate: '2026-09-01' });
 
-      expect(reconcileVenmoSettlements).toHaveBeenCalledWith({ sinceDate: '2026-09-01' });
+      expect(healVenmoSettlements).toHaveBeenCalledTimes(1);
+      expect(healVenmoSettlements).toHaveBeenCalledWith();
     });
   });
 

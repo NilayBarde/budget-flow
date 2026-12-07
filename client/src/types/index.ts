@@ -76,6 +76,8 @@ export interface Transaction {
   is_split: boolean;
   /** The user said this should stay whole, so it no longer shows under "Possible missed splits". */
   split_dismissed?: boolean;
+  /** Linked to the split(s) it repays, so it counts as a transfer instead of a return. */
+  is_venmo_settlement?: boolean;
   parent_transaction_id: string | null;
   is_recurring: boolean;
   needs_review: boolean;  // Flag for transactions that need manual categorization
@@ -124,8 +126,65 @@ export interface PendingVenmoSettlement {
   transactionId: string;
   /** The parent transaction's merchant_display_name/merchant_name. */
   description: string;
+  /** The split's own label ("Matt V", "Other"). */
+  splitDescription: string | null;
   date: string;
   remainingAmount: number;
+}
+
+/** An incoming person-to-person payment that may repay a split and has not been linked or dismissed. */
+export interface UnreviewedRepayment {
+  id: string;
+  date: string;
+  /** Negative: money in. */
+  amount: number;
+  merchantName: string;
+  sender: string | null;
+}
+
+export interface RepaymentSuggestion {
+  splitId: string;
+  transactionId: string;
+  purchaseDescription: string;
+  splitDescription: string | null;
+  date: string;
+  remainingAmount: number;
+  /** The user's own share of the purchase, or null when it has no single "Your portion" split. */
+  myShareAmount: number | null;
+  namesSender: boolean;
+  exactAmount: boolean;
+  withinWindow: boolean;
+}
+
+export interface RepaymentAllocation {
+  splitId: string;
+  amount: number;
+  /** They still owe the rest; the split stays open at its size. */
+  stillOwesRest?: boolean;
+}
+
+export interface RepaymentSplitChange {
+  splitId: string;
+  parentTransactionId: string;
+  from: number;
+  to: number;
+}
+
+export interface RepaymentPlan {
+  settlements: { split_id: string; amount: number; amount_adjustment: number; my_share_split_id: string | null }[];
+  splitChanges: RepaymentSplitChange[];
+  /** Paid beyond the whole purchase; recorded as a separate income transaction. */
+  extraIncome: number;
+}
+
+export interface SplitRepayment {
+  settlementId: string;
+  splitId: string;
+  amount: number;
+  /** null for cash. */
+  venmoTransactionId: string | null;
+  description: string | null;
+  date: string | null;
 }
 
 export interface Tag {
