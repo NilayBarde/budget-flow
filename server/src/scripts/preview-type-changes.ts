@@ -60,6 +60,7 @@ const main = async () => {
     const next = resolveTransactionType(
       detectTransactionType(row.amount, texts, row.plaid_category),
       mapping,
+      row.amount,
     );
     // Previous behavior: a spending primary never short-circuited, so blank it out.
     const spendingPrimary = row.plaid_category?.primary &&
@@ -71,6 +72,7 @@ const main = async () => {
         spendingPrimary ? { ...row.plaid_category, primary: undefined } : row.plaid_category,
       ),
       mapping,
+      row.amount,
     );
 
     if (next !== previous) caused.push({ row, next });

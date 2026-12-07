@@ -326,7 +326,7 @@ router.post('/:accountId/preview', upload.single('file'), async (req, res) => {
 
         const merchantMapping = merchantMappings.find(description);
         const detectedType = detectTransactionType(amount, [description]);
-        const transactionType = resolveTransactionType(detectedType, merchantMapping);
+        const transactionType = resolveTransactionType(detectedType, merchantMapping, amount);
 
         // Categorize the transaction - only expenses and returns get categories
         // Income, investment, and transfer types don't need categories - the type is sufficient
@@ -511,7 +511,7 @@ router.post('/:accountId/import', upload.single('file'), async (req, res) => {
         const merchantMapping = merchantMappings.find(description);
 
         const detectedType = detectTransactionType(amount, [description]);
-        const transactionType = resolveTransactionType(detectedType, merchantMapping);
+        const transactionType = resolveTransactionType(detectedType, merchantMapping, amount);
 
         // Categorize - only expenses and returns get categories
         // Income, investment, and transfer types don't need categories - the type is sufficient

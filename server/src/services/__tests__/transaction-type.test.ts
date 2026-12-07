@@ -19,9 +19,6 @@ describe('detectTransactionType', () => {
       ['Bank Transfer Out', 'transfer keyword'],
       ['Wire Transfer', 'wire transfer'],
       ['payment', 'exact "payment"'],
-      ['Bill Pay Electric', 'bill pay'],
-      ['BillPay Water', 'billpay'],
-      ['Direct Debit Insurance', 'direct debit'],
       ['Loan Payment', 'loan payment'],
       ['Mortgage Payment', 'mortgage payment'],
       ['Monthly PMT', 'pmt abbreviation'],
@@ -268,8 +265,51 @@ describe('detectTransactionType', () => {
       ).toBe('transfer');
     });
 
-    it('missing Plaid category keeps the text pattern behavior', () => {
-      expect(detectTransactionType(394.21, ['CONED BILL PAYMENT'], null)).toBe('transfer');
+    it('bill pay wording is spending even without a Plaid category', () => {
+      expect(detectTransactionType(394.21, ['CONED BILL PAYMENT'], null)).toBe('expense');
+      expect(detectTransactionType(80, ['Bill Pay Electric'], null)).toBe('expense');
+      expect(detectTransactionType(60, ['BillPay Water'], null)).toBe('expense');
+      expect(detectTransactionType(30.39, ['ATT* BILL PAYMENT DALLAS TX'], null)).toBe('expense');
+    });
+  });
+
+  describe('card statement credits', () => {
+    it('is a return even when Plaid files it as a transfer in', () => {
+      const transferIn = { primary: 'TRANSFER_IN', detailed: 'TRANSFER_IN_OTHER_TRANSFER_IN' };
+      expect(detectTransactionType(-34.14, ['AMEX RESY CREDIT'], transferIn, 'credit card')).toBe('return');
+      expect(detectTransactionType(-300, ['AMEX Equinox Credit'], transferIn, 'credit card')).toBe('return');
+      expect(detectTransactionType(-209, ['AMEX CLEAR PLUS CREDIT'], transferIn, 'credit card')).toBe('return');
+    });
+
+    it('leaves a card payment a transfer', () => {
+      expect(detectTransactionType(-500, ['MOBILE PAYMENT - THANK YOU'], null, 'credit card')).toBe('transfer');
+      expect(detectTransactionType(-500, ['Credit Card Payment'], null, 'credit card')).toBe('transfer');
+      expect(
+        detectTransactionType(-500, ['AMEX credit'], { primary: 'LOAN_PAYMENTS' }, 'credit card'),
+      ).toBe('transfer');
+    });
+
+    it('only applies to credit card accounts', () => {
+      expect(detectTransactionType(-25, ['Store credit'], null, 'checking')).toBe('return');
+      expect(
+        detectTransactionType(-25, ['Some credit'], { primary: 'TRANSFER_IN' }, 'checking'),
+      ).toBe('transfer');
+    });
+  });
+
+  describe('money coming in from a brokerage', () => {
+    const fromInvestments = { primary: 'TRANSFER_IN', detailed: 'TRANSFER_IN_INVESTMENT_AND_RETIREMENT_FUNDS' };
+
+    it('is a transfer into a cash account', () => {
+      expect(detectTransactionType(-6878.97, ['MERRILL LYNCH'], fromInvestments, 'checking')).toBe('transfer');
+      expect(detectTransactionType(-500, ['Fidelity withdrawal'], null, 'checking')).toBe('transfer');
+    });
+
+    it('money going to a brokerage is still investment', () => {
+      expect(detectTransactionType(500, ['Fidelity'], null, 'checking')).toBe('investment');
+      expect(
+        detectTransactionType(1000, ['MERRILL LYNCH'], { primary: 'TRANSFER_OUT', detailed: 'TRANSFER_OUT_INVESTMENT_AND_RETIREMENT_FUNDS' }, 'checking'),
+      ).toBe('investment');
     });
   });
 
