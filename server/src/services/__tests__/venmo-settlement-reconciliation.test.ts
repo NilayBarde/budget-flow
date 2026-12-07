@@ -8,6 +8,7 @@ const state = {
   splits: [] as Record<string, unknown>[],
   settlements: [] as Record<string, unknown>[],
   categories: [] as Record<string, unknown>[],
+  appSettings: [] as Record<string, unknown>[],
   inserts: [] as { table: string; rows: Record<string, unknown>[] }[],
   updates: [] as { table: string; values: Record<string, unknown>; id: string }[],
   gteCalls: [] as { table: string; col: string; val: string }[],
@@ -24,6 +25,7 @@ const resetState = () => {
   state.splits = [];
   state.settlements = [];
   state.categories = [];
+  state.appSettings = [];
   state.inserts = [];
   state.updates = [];
   state.gteCalls = [];
@@ -43,6 +45,7 @@ const tableData = (table: string): Record<string, unknown>[] => {
   if (table === 'transaction_splits') return state.splits;
   if (table === 'transaction_split_settlements') return state.settlements;
   if (table === 'categories') return state.categories;
+  if (table === 'app_settings') return state.appSettings;
   throw new Error(`unexpected table ${table}`);
 };
 
@@ -98,6 +101,14 @@ vi.mock('../../db/supabase.js', () => ({
           tableData(table).push(...rows);
           return Promise.resolve({ data: rows, error: null });
         },
+        upsert: (row: Record<string, unknown>) => {
+          state.writes.push(`${table}:upsert`);
+          const rows = tableData(table);
+          const existing = rows.find((r) => r.key === row.key);
+          if (existing) Object.assign(existing, row);
+          else rows.push({ ...row });
+          return Promise.resolve({ data: null, error: null });
+        },
         delete: () => ({
           eq: (col: string, val: unknown) => {
             state.writes.push(`${table}:delete`);
@@ -149,6 +160,7 @@ const {
   loadUnsettledSplits,
   recordCashSettlement,
   removeCashSettlement,
+  setSenderIgnored,
   setVenmoPaymentDismissed,
   unlinkVenmoSettlement,
   CashSettlementNotFoundError,
@@ -334,6 +346,38 @@ describe('venmo-settlement-reconciliation', () => {
         venmo_settlement_dismissed: false,
         settlement_extra_of: 'venmo-deposit',
       });
+      expect((await loadUnreviewedVenmoPayments()).map((p) => p.id)).toEqual(['venmo-deposit']);
+    });
+
+    it('leaves out a credit on a credit card, which is a refund rather than a friend paying back', async () => {
+      seedBasicScenario();
+      state.accounts.push({ id: 'amex', institution_name: 'American Express', account_name: 'Platinum', account_type: 'credit card' } as never);
+      state.transactions.push({
+        id: 'resy',
+        account_id: 'amex',
+        amount: -33.63,
+        date: DEPOSIT_DATE,
+        merchant_name: 'Platinum Resy Credit',
+        plaid_category: { primary: 'TRANSFER_IN' },
+        transaction_type: 'return',
+        is_venmo_settlement: false,
+        venmo_settlement_dismissed: false,
+      });
+      expect((await loadUnreviewedVenmoPayments()).map((p) => p.id)).toEqual(['venmo-deposit']);
+    });
+
+    it('leaves out every payment from a sender the user always ignores, whatever the case', async () => {
+      seedBasicScenario();
+      await setSenderIgnored('thomas hodge', true);
+      expect(await loadUnreviewedVenmoPayments()).toEqual([]);
+
+      await setSenderIgnored('Thomas Hodge', false);
+      expect((await loadUnreviewedVenmoPayments()).map((p) => p.id)).toEqual(['venmo-deposit']);
+    });
+
+    it('treats a stored ignore list that is not JSON as ignoring nobody', async () => {
+      seedBasicScenario();
+      state.appSettings = [{ key: 'payback_ignored_senders', value: 'not json' }];
       expect((await loadUnreviewedVenmoPayments()).map((p) => p.id)).toEqual(['venmo-deposit']);
     });
 

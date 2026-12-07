@@ -5,6 +5,7 @@ import type { PaybackToMatch, PendingVenmoSettlement } from '../../../types';
 
 const linkMutate = vi.fn();
 const dismissMutate = vi.fn();
+const ignoreMutate = vi.fn();
 const state = {
   inbox: [] as PaybackToMatch[],
   owed: [] as PendingVenmoSettlement[],
@@ -16,6 +17,7 @@ vi.mock('../../../hooks', async (importOriginal) => ({
   usePendingVenmoSettlements: () => ({ data: state.owed, isLoading: false, isError: false }),
   useLinkVenmoSettlement: () => ({ mutate: linkMutate, isPending: false }),
   useDismissRepayment: () => ({ mutate: dismissMutate, isPending: false }),
+  useIgnorePaybackSender: () => ({ mutate: ignoreMutate, isPending: false }),
 }));
 
 // The dialogs have their own tests; here it is enough to see which one opens.
@@ -55,6 +57,7 @@ describe('PaybacksCard', () => {
   beforeEach(() => {
     linkMutate.mockReset();
     dismissMutate.mockReset();
+    ignoreMutate.mockReset();
     state.inbox = [];
     state.owed = [];
   });
@@ -92,6 +95,26 @@ describe('PaybacksCard', () => {
     renderCard();
     fireEvent.click(screen.getByRole('button', { name: 'Not a payback' }));
     expect(dismissMutate).toHaveBeenCalledWith('pay-griffin', expect.anything());
+  });
+
+  it('offers to always ignore a sender after a payment is marked not a payback', () => {
+    state.inbox = [{ ...griffin, sender: 'OPTUM BANK', merchantName: 'OPTUM BANK', guess: null }];
+    dismissMutate.mockImplementation((_id: string, opts: { onSuccess?: () => void }) => opts.onSuccess?.());
+    renderCard();
+    fireEvent.click(screen.getByRole('button', { name: 'Not a payback' }));
+    expect(screen.getByText('Always ignore payments from OPTUM BANK?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Always ignore' }));
+    expect(ignoreMutate).toHaveBeenCalledWith('OPTUM BANK', expect.anything());
+  });
+
+  it('lets the user keep seeing that sender instead', () => {
+    state.inbox = [griffin];
+    dismissMutate.mockImplementation((_id: string, opts: { onSuccess?: () => void }) => opts.onSuccess?.());
+    renderCard();
+    fireEvent.click(screen.getByRole('button', { name: 'Not a payback' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Keep showing their payments' }));
+    expect(screen.queryByText(/Always ignore payments from/)).toBeNull();
+    expect(ignoreMutate).not.toHaveBeenCalled();
   });
 
   it('lists who still owes, with the total, and records cash from there', () => {

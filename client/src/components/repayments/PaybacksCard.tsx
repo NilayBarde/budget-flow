@@ -1,7 +1,13 @@
 import { useState } from 'react';
-import { ArrowRight, Banknote, HandCoins } from 'lucide-react';
+import { ArrowRight, Banknote, HandCoins, X } from 'lucide-react';
 import { Button, Card, Modal, Spinner } from '../ui';
-import { useDismissRepayment, useLinkVenmoSettlement, usePaybackInbox, usePendingVenmoSettlements } from '../../hooks';
+import {
+  useDismissRepayment,
+  useIgnorePaybackSender,
+  useLinkVenmoSettlement,
+  usePaybackInbox,
+  usePendingVenmoSettlements,
+} from '../../hooks';
 import type { PaybackToMatch, PendingVenmoSettlement } from '../../types';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { LinkRepaymentModal } from './LinkRepaymentModal';
@@ -14,10 +20,12 @@ const who = (label: string | null) => (label && label.trim() ? label : 'Someone'
 interface PaybackRowProps {
   payment: PaybackToMatch;
   onMatch: (payment: PaybackToMatch, splitId: string | null) => void;
+  /** Called once a payment is marked not a payback, with who sent it. */
+  onDismissed: (sender: string) => void;
 }
 
 /** One payback: its best guess inline, and one tap to confirm it when the guess is certain. */
-const PaybackRow = ({ payment, onMatch }: PaybackRowProps) => {
+const PaybackRow = ({ payment, onMatch, onDismissed }: PaybackRowProps) => {
   const link = useLinkVenmoSettlement();
   const dismiss = useDismissRepayment();
   const [error, setError] = useState<string | null>(null);
@@ -66,7 +74,12 @@ const PaybackRow = ({ payment, onMatch }: PaybackRowProps) => {
           size="sm"
           variant="ghost"
           isLoading={dismiss.isPending}
-          onClick={() => dismiss.mutate(payment.id, { onError: (e) => setError(e instanceof Error ? e.message : 'Could not update') })}
+          onClick={() =>
+            dismiss.mutate(payment.id, {
+              onSuccess: () => onDismissed(payment.sender ?? payment.merchantName),
+              onError: (e) => setError(e instanceof Error ? e.message : 'Could not update'),
+            })
+          }
         >
           Not a payback
         </Button>
@@ -87,6 +100,9 @@ export const PaybacksCard = () => {
   const [cashFor, setCashFor] = useState<PendingVenmoSettlement | null>(null);
   const [showAllPayments, setShowAllPayments] = useState(false);
   const [showAllOwed, setShowAllOwed] = useState(false);
+  // After "Not a payback", offer to hide everything from that sender (an HSA payout, league winnings).
+  const [lastDismissed, setLastDismissed] = useState<string | null>(null);
+  const ignoreSender = useIgnorePaybackSender();
 
   const payments = inbox.data ?? [];
   const owedSplits = owed.data ?? [];
@@ -104,6 +120,27 @@ export const PaybacksCard = () => {
 
       <section className="p-4 space-y-3 border-b border-midnight-700" aria-label="Payments to match">
         <h4 className="text-xs font-medium uppercase tracking-wide text-slate-400">Payments to match</h4>
+        {lastDismissed && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg bg-midnight-900 px-3 py-2 text-sm">
+            <span className="text-slate-300 flex-1 min-w-0">Always ignore payments from {lastDismissed}?</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              isLoading={ignoreSender.isPending}
+              onClick={() => ignoreSender.mutate(lastDismissed, { onSuccess: () => setLastDismissed(null) })}
+            >
+              Always ignore
+            </Button>
+            <button
+              type="button"
+              aria-label="Keep showing their payments"
+              onClick={() => setLastDismissed(null)}
+              className="p-1 text-slate-500 hover:text-slate-300"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         {inbox.isLoading && (
           <div role="status" aria-label="Loading" className="flex justify-center py-2"><Spinner /></div>
         )}
@@ -113,7 +150,12 @@ export const PaybacksCard = () => {
         )}
         <ul className="space-y-4">
           {shownPayments.map((p) => (
-            <PaybackRow key={p.id} payment={p} onMatch={(payment, splitId) => setMatching({ payment, splitId })} />
+            <PaybackRow
+              key={p.id}
+              payment={p}
+              onMatch={(payment, splitId) => setMatching({ payment, splitId })}
+              onDismissed={setLastDismissed}
+            />
           ))}
         </ul>
         {payments.length > MAX_ROWS && (

@@ -1,7 +1,7 @@
 import { supabase } from '../db/supabase.js';
 import { fetchAllRows } from '../utils/paginate.js';
 import { getCategoryIdForType } from './category-lookup.js';
-import { detectTransactionType, isVenmoAccount } from './transaction-type.js';
+import { detectTransactionType, isCreditCardAccount, isVenmoAccount } from './transaction-type.js';
 import type { PlaidPFC } from './categorizer.js';
 import {
   AMOUNT_TOLERANCE,
@@ -188,12 +188,54 @@ export const loadUnsettledSplits = async (
     .sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.splitId < b.splitId ? -1 : 1));
 };
 
-const loadVenmoAccountIds = async (): Promise<string[]> => {
-  const { data, error } = await supabase.from('accounts').select('id, institution_name, account_name');
+interface AccountKinds {
+  venmoIds: Set<string>;
+  /** Credit card accounts: a friend never pays the user back onto a card, so credits there are refunds. */
+  creditIds: Set<string>;
+}
+
+const loadAccountKinds = async (): Promise<AccountKinds> => {
+  const { data, error } = await supabase.from('accounts').select('id, institution_name, account_name, account_type');
   if (error) throw error;
-  return ((data ?? []) as { id: string; institution_name: string | null; account_name: string | null }[])
-    .filter((a) => isVenmoAccount(a.institution_name, a.account_name))
-    .map((a) => a.id);
+  const accounts = (data ?? []) as { id: string; institution_name: string | null; account_name: string | null; account_type: string | null }[];
+  return {
+    venmoIds: new Set(accounts.filter((a) => isVenmoAccount(a.institution_name, a.account_name)).map((a) => a.id)),
+    creditIds: new Set(accounts.filter((a) => isCreditCardAccount(a.account_type)).map((a) => a.id)),
+  };
+};
+
+/** app_settings key holding the senders the user said never pay anything back (JSON array of names). */
+export const IGNORED_SENDERS_KEY = 'payback_ignored_senders';
+
+const normalizeSender = (name: string): string => name.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Senders whose payments never need matching (an HSA reimbursement, fantasy league payouts), as stored. */
+export const loadIgnoredSenders = async (): Promise<string[]> => {
+  const { data, error } = await supabase.from('app_settings').select('value').eq('key', IGNORED_SENDERS_KEY);
+  if (error) throw error;
+  const raw = (data as { value: string }[] | null)?.[0]?.value;
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((n): n is string => typeof n === 'string') : [];
+  } catch {
+    // A hand-edited value that is not JSON ignores nobody rather than breaking the inbox.
+    return [];
+  }
+};
+
+/** Adds or removes a sender from the ignore list. Names compare without case or extra spaces. */
+export const setSenderIgnored = async (sender: string, ignored: boolean): Promise<string[]> => {
+  const name = sender.trim().replace(/\s+/g, ' ');
+  if (!name) throw new VenmoSettlementValidationError('A sender name is required');
+  const current = await loadIgnoredSenders();
+  const others = current.filter((n) => normalizeSender(n) !== normalizeSender(name));
+  const next = ignored ? [...others, name] : others;
+  const { error } = await supabase
+    .from('app_settings')
+    .upsert({ key: IGNORED_SENDERS_KEY, value: JSON.stringify(next) }, { onConflict: 'key' });
+  if (error) throw error;
+  return next;
 };
 
 /**
@@ -258,60 +300,73 @@ interface IncomingPaymentRow {
 /**
  * Whether an incoming transaction looks like a person paying the user back: anything in a Venmo
  * account, or a payment Plaid calls TRANSFER_IN (a Zelle into a bank account carries no other
- * sign; "MARISSA PARAGANO" is all Plaid gives). Card refunds and paychecks are neither.
+ * sign; "MARISSA PARAGANO" is all Plaid gives). Never on a credit card: money arriving there is a
+ * refund or a card credit (the Amex Resy credit carries TRANSFER_IN), not a friend paying back.
  */
-const looksLikePersonToPerson = (row: IncomingPaymentRow, venmoAccountIds: Set<string>): boolean =>
-  venmoAccountIds.has(row.account_id) || row.plaid_category?.primary === 'TRANSFER_IN';
+const looksLikePersonToPerson = (row: IncomingPaymentRow, kinds: AccountKinds): boolean =>
+  !kinds.creditIds.has(row.account_id) &&
+  (kinds.venmoIds.has(row.account_id) || row.plaid_category?.primary === 'TRANSFER_IN');
 
 /**
- * Incoming payments that might repay a split and that the user has not dealt with: person to
- * person (see above), still counted as a return or income (a `transfer` such as a bank top-up
- * never lowers spending, so it cannot double count), not linked, not dismissed as "not a
- * repayment", and with an unsettled split within the suggestion window. Each one still lowers
- * spending until reviewed, so this list is how nothing slips through unnoticed. Computed on read;
- * nothing is flagged in the data.
+ * Incoming payments that might repay a split and that the user has not dealt with, plus the open
+ * splits they were checked against (so a caller ranking guesses does not load them again). See
+ * loadUnreviewedVenmoPayments for what counts. Every query runs at once: none depends on another.
  */
-export const loadUnreviewedVenmoPayments = async (
-  sinceDate: string = daysAgo(DEFAULT_LOOKBACK_DAYS),
-): Promise<UnreviewedVenmoPayment[]> => {
-  const [venmoAccountIds, unsettled] = await Promise.all([
-    loadVenmoAccountIds(),
+const loadUnreviewedWithSplits = async (
+  sinceDate: string,
+): Promise<{ payments: UnreviewedVenmoPayment[]; unsettled: UnsettledSplit[] }> => {
+  const [kinds, ignored, unsettled, rows] = await Promise.all([
+    loadAccountKinds(),
+    loadIgnoredSenders(),
     loadUnsettledSplits(shiftDate(sinceDate, -SUGGESTION_WINDOW_DAYS)),
+    fetchAllRows<IncomingPaymentRow>(
+      (from, to) =>
+        supabase
+          .from('transactions')
+          .select('id, account_id, date, amount, merchant_name, transaction_type, plaid_category')
+          .lt('amount', 0)
+          .in('transaction_type', ['return', 'income'])
+          .eq('is_venmo_settlement', false)
+          .eq('venmo_settlement_dismissed', false)
+          // An income row a link made from money beyond the bill is part of that link, not a payment.
+          .is('settlement_extra_of', null)
+          .gte('date', sinceDate)
+          // id breaks date ties so pages never skip or repeat a row
+          .order('date', { ascending: false })
+          .order('id')
+          .range(from, to),
+      { keyOf: (t) => t.id },
+    ),
   ]);
-  if (unsettled.length === 0) return [];
+  if (unsettled.length === 0) return { payments: [], unsettled };
 
-  const payments = await fetchAllRows<IncomingPaymentRow>(
-    (from, to) =>
-      supabase
-        .from('transactions')
-        .select('id, account_id, date, amount, merchant_name, transaction_type, plaid_category')
-        .lt('amount', 0)
-        .in('transaction_type', ['return', 'income'])
-        .eq('is_venmo_settlement', false)
-        .eq('venmo_settlement_dismissed', false)
-        // An income row a link made from money beyond the bill is part of that link, not a payment.
-        .is('settlement_extra_of', null)
-        .gte('date', sinceDate)
-        // id breaks date ties so pages never skip or repeat a row
-        .order('date', { ascending: false })
-        .order('id')
-        .range(from, to),
-    { keyOf: (t) => t.id },
-  );
-
-  const venmoIds = new Set(venmoAccountIds);
+  const ignoredNames = new Set(ignored.map(normalizeSender));
   const splitDays = unsettled.map((s) => Date.parse(s.date));
-  return payments
-    .filter((p) => looksLikePersonToPerson(p, venmoIds))
-    .filter((p) => splitDays.some((d) => Math.abs(d - Date.parse(p.date)) <= SUGGESTION_WINDOW_DAYS * DAY_MS))
+  const payments = rows
+    .filter((p) => looksLikePersonToPerson(p, kinds))
     .map((p) => ({
       id: p.id,
       date: p.date,
       amount: Number(p.amount),
       merchantName: p.merchant_name,
       sender: parseVenmoSender(p.merchant_name),
-    }));
+    }))
+    .filter((p) => !ignoredNames.has(normalizeSender(p.sender ?? p.merchantName)))
+    .filter((p) => splitDays.some((d) => Math.abs(d - Date.parse(p.date)) <= SUGGESTION_WINDOW_DAYS * DAY_MS));
+  return { payments, unsettled };
 };
+
+/**
+ * Incoming payments that might repay a split and that the user has not dealt with: person to
+ * person (see above), still counted as a return or income (a `transfer` such as a bank top-up
+ * never lowers spending, so it cannot double count), not linked, not dismissed as "not a
+ * repayment", not from a sender the user always ignores, and with an unsettled split within the
+ * suggestion window. Each one still lowers spending until reviewed, so this list is how nothing
+ * slips through unnoticed. Computed on read; nothing is flagged in the data.
+ */
+export const loadUnreviewedVenmoPayments = async (
+  sinceDate: string = daysAgo(DEFAULT_LOOKBACK_DAYS),
+): Promise<UnreviewedVenmoPayment[]> => (await loadUnreviewedWithSplits(sinceDate)).payments;
 
 export interface SettlementSuggestion {
   splitId: string;
@@ -625,11 +680,11 @@ export interface PaybackToMatch extends UnreviewedVenmoPayment {
  * once and ranks them per payment, rather than one round of queries per payment. Read-only.
  */
 export const loadPaybacksToMatch = async (): Promise<PaybackToMatch[]> => {
-  const payments = await loadUnreviewedVenmoPayments();
+  // The splits the payments were checked against reach SUGGESTION_WINDOW_DAYS before the earliest
+  // one, and a guess is only ever made within that window, so they are all ranking needs.
+  const { payments, unsettled } = await loadUnreviewedWithSplits(daysAgo(DEFAULT_LOOKBACK_DAYS));
   if (payments.length === 0) return [];
 
-  const earliest = payments.reduce((min, p) => (p.date < min ? p.date : min), payments[0].date);
-  const unsettled = await loadUnsettledSplits(shiftDate(earliest, -DEFAULT_LOOKBACK_DAYS));
   const parentIds = [...new Set(unsettled.map((s) => s.transactionId))];
   const parents = await selectInBatches<{ id: string; merchant_display_name: string | null; merchant_name: string }>(parentIds, (ids) =>
     supabase.from('transactions').select('id, merchant_display_name, merchant_name').in('id', ids),

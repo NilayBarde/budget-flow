@@ -299,6 +299,12 @@ export const getUnreviewedRepayments = () => fetchApi<UnreviewedRepayment[]>('/v
 export const getRepaymentSuggestions = (paymentId: string) =>
   fetchApi<RepaymentSuggestion[]>(`/venmo-settlements/${paymentId}/suggestions`);
 
+export const ignorePaybackSender = (sender: string) =>
+  fetchApi<string[]>('/venmo-settlements/ignored-senders', {
+    method: 'POST',
+    body: JSON.stringify({ sender, ignored: true }),
+  });
+
 export const getPaybackInbox = () => fetchApi<PaybackToMatch[]>('/venmo-settlements/inbox');
 
 export const previewRepaymentLink = (paymentId: string, allocations: RepaymentAllocation[], owed?: OwedToPayer) =>

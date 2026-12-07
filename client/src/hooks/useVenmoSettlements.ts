@@ -76,6 +76,15 @@ export const useDismissRepayment = () => {
   });
 };
 
+// Hiding a sender only changes which payments need matching, not any total.
+export const useIgnorePaybackSender = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (sender: string) => api.ignorePaybackSender(sender),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['venmo-settlements'] }),
+  });
+};
+
 export const useRecordCashRepayment = () => {
   const queryClient = useQueryClient();
   return useMutation({
