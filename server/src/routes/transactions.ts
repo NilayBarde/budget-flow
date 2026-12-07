@@ -9,7 +9,7 @@ import type { TransactionType } from '../services/transaction-type.js';
 import { recurringUnmarkUpdate } from '../services/recurring-unmark.js';
 import { fetchAllRows } from '../utils/paginate.js';
 import { computeAddPersonSplit, AddSplitPersonError } from '../services/add-split-person.js';
-import { unlinkVenmoSettlement } from '../services/venmo-settlement-reconciliation.js';
+import { loadRepaidPurchases, unlinkVenmoSettlement } from '../services/venmo-settlement-reconciliation.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 const router = Router();
@@ -80,7 +80,16 @@ router.get('/', async (req, res) => {
       { keyOf: row => row.id },
     );
 
-    res.json(filterByTag(data, typeof tag_id === 'string' ? tag_id : undefined));
+    // A linked repayment is a transfer; say what it repays so it is not mistaken for one.
+    const repaidBy = await loadRepaidPurchases(
+      data.filter(t => (t as { is_venmo_settlement?: boolean }).is_venmo_settlement).map(t => (t as { id: string }).id),
+    );
+    const withRepays = data.map(t => {
+      const repays = repaidBy.get((t as { id: string }).id);
+      return repays ? { ...t, repays } : t;
+    });
+
+    res.json(filterByTag(withRepays, typeof tag_id === 'string' ? tag_id : undefined));
   } catch (error) {
     console.error('Error fetching transactions:', error);
     res.status(500).json({ message: 'Failed to fetch transactions' });

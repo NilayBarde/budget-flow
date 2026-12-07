@@ -52,6 +52,14 @@ describe('rankSettlementSuggestions', () => {
     expect(ranked[1]).toMatchObject({ exactAmount: true, namesSender: false });
   });
 
+  it('never ranks a name match weeks away above a split close in time', () => {
+    const ranked = rankSettlementSuggestions({ amount: -15, date: '2026-10-26', merchantName: 'Matt Vieira "Pot"' }, [
+      split('december-coned', 'Matt Vieira', 84.25, '2026-12-05'),
+      split('october-other', 'Other', 15, '2026-10-25'),
+    ]);
+    expect(ranked.map((r) => r.split.splitId)).toEqual(['october-other', 'december-coned']);
+  });
+
   it('then prefers splits within the window, the closest amount, then the closest date', () => {
     const ranked = rankSettlementSuggestions({ amount: -24, date: '2026-11-11', merchantName: 'Gabrielle West "za"' }, [
       split('far-away', 'Other', 24.5, '2026-08-01'),
@@ -76,6 +84,7 @@ describe('planSettlementLink', () => {
       settlements: [{ split_id: 'gabrielle', amount: 23.4, amount_adjustment: 0, my_share_split_id: null }],
       splitChanges: [],
       extraIncome: 0,
+      owedToPayer: 0,
     });
   });
 
@@ -87,6 +96,7 @@ describe('planSettlementLink', () => {
         { splitId: 'mine', parentTransactionId: 'spunto', from: 23.35, to: 22.75 },
       ],
       extraIncome: 0,
+      owedToPayer: 0,
     });
   });
 
@@ -102,6 +112,7 @@ describe('planSettlementLink', () => {
       settlements: [{ split_id: 'rob', amount: 23, amount_adjustment: 0, my_share_split_id: null }],
       splitChanges: [],
       extraIncome: 0,
+      owedToPayer: 0,
     });
 
     const venmo = planSettlementLink(-5, [{ splitId: 'rob', amount: 5 }], spunto({ rob: { settledAmount: 23 } }));
@@ -201,6 +212,7 @@ describe('planSettlementLink', () => {
           { splitId: 'mine', parentTransactionId: 'empower', from: 0.01, to: 0 },
         ],
         extraIncome: 4.99,
+        owedToPayer: 0,
       });
     });
 
@@ -237,6 +249,30 @@ describe('planSettlementLink', () => {
 
     it('refuses it for cash, which has no account to hold income', () => {
       expectRefused(() => planSettlementLink(-71, [{ splitId: 'diva', amount: 71 }], empower), /Cash beyond the bill/);
+    });
+  });
+
+  describe('netting out what the user owed the payer', () => {
+    it('closes the splits at the full amount when the payer subtracted what the user owed', () => {
+      // Gabrielle owed 23.40, the user owed her 3.40, she sent 20.
+      const plan = planSettlementLink(-20, [{ splitId: 'gabrielle', amount: 23.4 }], spunto(), { owedToPayer: 3.4 });
+      expect(plan).toEqual({
+        settlements: [{ split_id: 'gabrielle', amount: 23.4, amount_adjustment: 0, my_share_split_id: null }],
+        splitChanges: [],
+        extraIncome: 0,
+        owedToPayer: 3.4,
+      });
+    });
+
+    it('expects the amounts to cover the payment plus what was owed', () => {
+      expectRefused(
+        () => planSettlementLink(-20, [{ splitId: 'gabrielle', amount: 20 }], spunto(), { owedToPayer: 3.4 }),
+        /payment plus what you owed them \(23\.40\)/,
+      );
+    });
+
+    it('refuses a negative amount owed', () => {
+      expectRefused(() => planSettlementLink(-20, [{ splitId: 'gabrielle', amount: 20 }], spunto(), { owedToPayer: -1 }), /zero or more/);
     });
   });
 

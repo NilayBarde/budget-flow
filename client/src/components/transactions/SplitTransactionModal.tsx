@@ -253,7 +253,8 @@ export const SplitTransactionModal = ({ isOpen, onClose, transaction }: SplitTra
               {people.map(person => (
                 <div key={person.key} className="p-3 bg-midnight-900 rounded-lg flex items-center gap-2">
                   <Input
-                    placeholder="Name (optional)"
+                    placeholder="Who? (e.g. Matt V)"
+                    aria-label="Name"
                     value={person.name}
                     onChange={e => handleRowChange(person.key, 'name', e.target.value)}
                     className="flex-1"
@@ -277,6 +278,10 @@ export const SplitTransactionModal = ({ isOpen, onClose, transaction }: SplitTra
                   </button>
                 </div>
               ))}
+
+              <p className="text-xs text-slate-500">
+                Add each person's name (as it shows on Venmo) and their payback is matched for you.
+              </p>
 
               <Button variant="ghost" size="sm" onClick={handleAddRow} className="w-full">
                 <Plus className="h-4 w-4 mr-1" /> Add another person

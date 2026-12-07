@@ -78,6 +78,10 @@ export interface Transaction {
   split_dismissed?: boolean;
   /** Linked to the split(s) it repays, so it counts as a transfer instead of a return. */
   is_venmo_settlement?: boolean;
+  /** For a linked repayment: the purchases it repays, oldest first. */
+  repays?: string[];
+  /** Set on a row a repayment link created (extra over the bill, or what the user owed back). */
+  settlement_extra_of?: string | null;
   parent_transaction_id: string | null;
   is_recurring: boolean;
   needs_review: boolean;  // Flag for transactions that need manual categorization
@@ -175,6 +179,28 @@ export interface RepaymentPlan {
   splitChanges: RepaymentSplitChange[];
   /** Paid beyond the whole purchase; recorded as a separate income transaction. */
   extraIncome: number;
+  /** What the user owed the payer and was netted out; recorded as a separate expense. */
+  owedToPayer: number;
+}
+
+/** What the user owed the payer, subtracted from the payment, and the category it was spent on. */
+export interface OwedToPayer {
+  amount: number;
+  categoryId: string | null;
+}
+
+export interface PaybackGuess {
+  splitId: string;
+  transactionId: string;
+  purchaseDescription: string;
+  splitDescription: string | null;
+  remainingAmount: number;
+  /** Safe to confirm in one tap: the split names the sender and owes exactly the payment. */
+  confident: boolean;
+}
+
+export interface PaybackToMatch extends UnreviewedRepayment {
+  guess: PaybackGuess | null;
 }
 
 export interface SplitRepayment {

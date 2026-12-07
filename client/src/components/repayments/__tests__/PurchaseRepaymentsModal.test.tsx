@@ -68,9 +68,9 @@ describe('PurchaseRepaymentsModal', () => {
   });
 
   it("records Rob's $23 cash with the rest still owed", async () => {
-    previewMock.mockResolvedValue({ settlements: [], splitChanges: [], extraIncome: 0 });
+    previewMock.mockResolvedValue({ settlements: [], splitChanges: [], extraIncome: 0, owedToPayer: 0 });
     renderModal();
-    fireEvent.click(screen.getByRole('button', { name: /Paid in cash/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Got cash/ }));
     fireEvent.change(screen.getByLabelText('Cash from Rob'), { target: { value: '23' } });
     fireEvent.click(screen.getByLabelText('They still owe the rest'));
 
@@ -84,7 +84,7 @@ describe('PurchaseRepaymentsModal', () => {
   it('unlinks a Venmo repayment and removes a cash one', () => {
     state.repayments.push({ settlementId: 'cash-1', splitId: 'rob', amount: 23, venmoTransactionId: null, description: null, date: '2026-11-12' });
     renderModal();
-    fireEvent.click(screen.getByRole('button', { name: 'Unlink' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Unmatch' }));
     expect(unlinkMutate).toHaveBeenCalledWith('v1', expect.anything());
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(removeMutate).toHaveBeenCalledWith('cash-1', expect.anything());
