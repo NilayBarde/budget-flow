@@ -68,7 +68,7 @@ describe('PurchaseRepaymentsModal', () => {
   });
 
   it("records Rob's $23 cash with the rest still owed", async () => {
-    previewMock.mockResolvedValue({ settlements: [], splitChanges: [] });
+    previewMock.mockResolvedValue({ settlements: [], splitChanges: [], extraIncome: 0 });
     renderModal();
     fireEvent.click(screen.getByRole('button', { name: /Paid in cash/ }));
     fireEvent.change(screen.getByLabelText('Cash from Rob'), { target: { value: '23' } });

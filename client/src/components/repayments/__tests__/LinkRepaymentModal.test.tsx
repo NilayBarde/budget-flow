@@ -73,6 +73,7 @@ describe('LinkRepaymentModal', () => {
         { splitId: 'split-thomas', parentTransactionId: 'kent', from: 38.32, to: 39 },
         { splitId: 'mine', parentTransactionId: 'kent', from: 38.33, to: 37.65 },
       ],
+      extraIncome: 0,
     };
     previewMock.mockResolvedValue(plan);
     renderModal();
@@ -115,13 +116,24 @@ describe('LinkRepaymentModal', () => {
   });
 
   it('sends "they still owe the rest" with the allocation', async () => {
-    previewMock.mockResolvedValue({ settlements: [], splitChanges: [] });
+    previewMock.mockResolvedValue({ settlements: [], splitChanges: [], extraIncome: 0 });
     renderModal({ ...payment, amount: -20 });
     fireEvent.click(screen.getByLabelText('Thomas H on Kent Ale House'));
     fireEvent.click(screen.getByLabelText('They still owe the rest'));
 
     await waitFor(() => expect(previewMock).toHaveBeenCalled(), { timeout: 2000 });
     expect(previewMock).toHaveBeenLastCalledWith('venmo-1', [{ splitId: 'split-thomas', amount: 20, stillOwesRest: true }]);
+  });
+
+  it('says when part of the payment is extra that will count as income', async () => {
+    previewMock.mockResolvedValue({
+      settlements: [{ split_id: 'split-thomas', amount: 38.32, amount_adjustment: 0, my_share_split_id: null }],
+      splitChanges: [],
+      extraIncome: 0.68,
+    });
+    renderModal();
+    fireEvent.click(screen.getByLabelText('Thomas H on Kent Ale House'));
+    await waitFor(() => expect(screen.getByText(/\$0\.68 more than the whole purchase/)).toBeTruthy(), { timeout: 2000 });
   });
 
   it('dismisses a payment that is not a repayment', () => {

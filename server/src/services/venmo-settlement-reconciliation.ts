@@ -1,5 +1,6 @@
 import { supabase } from '../db/supabase.js';
 import { fetchAllRows } from '../utils/paginate.js';
+import { getCategoryIdForType } from './category-lookup.js';
 import { detectTransactionType, isVenmoAccount } from './transaction-type.js';
 import type { PlaidPFC } from './categorizer.js';
 import {
@@ -103,6 +104,9 @@ const typeWithoutSettlement = (txn: VenmoTransactionRow) =>
  * instead of silently staying uncategorized.
  */
 const revertSettlementType = async (txn: VenmoTransactionRow): Promise<void> => {
+  // Extra paid beyond the bill was only income because the link said so; it goes with the link.
+  const { error: deleteError } = await supabase.from('transactions').delete().eq('settlement_extra_of', txn.id);
+  if (deleteError) throw deleteError;
   const { error } = await supabase
     .from('transactions')
     .update({ transaction_type: typeWithoutSettlement(txn), pre_settlement_type: null, is_venmo_settlement: false, needs_review: true })
@@ -394,6 +398,8 @@ const recordSettlement = async (venmoTransactionId: string | null, plan: Settlem
   const { error } = await supabase.rpc('record_split_settlement', {
     p_venmo_transaction_id: venmoTransactionId,
     p_settlements: plan.settlements,
+    p_extra_income: plan.extraIncome,
+    p_income_category_id: plan.extraIncome > 0 ? await getCategoryIdForType('income') : null,
   });
   if (error) throw error;
 };
@@ -408,14 +414,17 @@ export const previewVenmoSettlement = async (
 ): Promise<SettlementPlan> => {
   const txn = await loadVenmoTransaction(venmoTransactionId);
   if (txn.is_venmo_settlement) throw new VenmoSettlementValidationError('This payment is already linked; unlink it first');
-  return planSettlementLink(txn.amount, allocations, await loadPlanSplits(allocations.map((a) => a.splitId)));
+  // Money beyond the whole purchase becomes income in the payment's account (see planSettlementLink).
+  return planSettlementLink(txn.amount, allocations, await loadPlanSplits(allocations.map((a) => a.splitId)), {
+    allowExtraIncome: true,
+  });
 };
 
 /**
  * Links one incoming Venmo payment to the splits the user chose. Each split closes at what the
  * payment gave it (unless they still owe the rest), the user's own share absorbs any difference,
- * and the payment becomes a transfer so it no longer counts as a return. All in one database
- * transaction.
+ * and the payment becomes a transfer so it no longer counts as a return. Anything paid beyond the
+ * whole purchase becomes a separate income row. All in one database transaction.
  */
 export const linkVenmoSettlement = async (venmoTransactionId: string, allocations: LinkAllocation[]): Promise<SettlementPlan> => {
   const plan = await previewVenmoSettlement(venmoTransactionId, allocations);

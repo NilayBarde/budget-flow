@@ -173,6 +173,8 @@ export interface RepaymentSplitChange {
 export interface RepaymentPlan {
   settlements: { split_id: string; amount: number; amount_adjustment: number; my_share_split_id: string | null }[];
   splitChanges: RepaymentSplitChange[];
+  /** Paid beyond the whole purchase; recorded as a separate income transaction. */
+  extraIncome: number;
 }
 
 export interface SplitRepayment {

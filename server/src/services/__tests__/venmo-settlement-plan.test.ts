@@ -75,6 +75,7 @@ describe('planSettlementLink', () => {
     expect(planSettlementLink(-23.4, [{ splitId: 'gabrielle', amount: 23.4 }], spunto())).toEqual({
       settlements: [{ split_id: 'gabrielle', amount: 23.4, amount_adjustment: 0, my_share_split_id: null }],
       splitChanges: [],
+      extraIncome: 0,
     });
   });
 
@@ -85,6 +86,7 @@ describe('planSettlementLink', () => {
         { splitId: 'gabrielle', parentTransactionId: 'spunto', from: 23.4, to: 24 },
         { splitId: 'mine', parentTransactionId: 'spunto', from: 23.35, to: 22.75 },
       ],
+      extraIncome: 0,
     });
   });
 
@@ -99,6 +101,7 @@ describe('planSettlementLink', () => {
     expect(cash).toEqual({
       settlements: [{ split_id: 'rob', amount: 23, amount_adjustment: 0, my_share_split_id: null }],
       splitChanges: [],
+      extraIncome: 0,
     });
 
     const venmo = planSettlementLink(-5, [{ splitId: 'rob', amount: 5 }], spunto({ rob: { settledAmount: 23 } }));
@@ -183,8 +186,58 @@ describe('planSettlementLink', () => {
     expectRefused(() => planSettlementLink(-24, [{ splitId: 'gabrielle', amount: 24 }], twoMine), /more than one split/);
   });
 
-  it('refuses a payment that would push the user share below zero', () => {
-    expectRefused(() => planSettlementLink(-50, [{ splitId: 'gabrielle', amount: 50 }], spunto()), /more than what is left/);
+  describe('paying more than the whole purchase', () => {
+    // Empower: $66.01, the user's $0.01 and Diva's $66. Diva sent $71.
+    const empower: PlanSplit[] = [
+      { id: 'mine', parentTransactionId: 'empower', amount: 0.01, isMyShare: true, settledAmount: 0 },
+      { id: 'diva', parentTransactionId: 'empower', amount: 66, isMyShare: false, settledAmount: 0 },
+    ];
+
+    it('closes their split at the whole bill, takes the user share to 0, and makes the rest income', () => {
+      expect(planSettlementLink(-71, [{ splitId: 'diva', amount: 71 }], empower, { allowExtraIncome: true })).toEqual({
+        settlements: [{ split_id: 'diva', amount: 66.01, amount_adjustment: 0.01, my_share_split_id: 'mine' }],
+        splitChanges: [
+          { splitId: 'diva', parentTransactionId: 'empower', from: 66, to: 66.01 },
+          { splitId: 'mine', parentTransactionId: 'empower', from: 0.01, to: 0 },
+        ],
+        extraIncome: 4.99,
+      });
+    });
+
+    it('takes the extra off the last pick first when several splits share the purchase', () => {
+      const plan = planSettlementLink(
+        -60,
+        [
+          { splitId: 'gabrielle', amount: 30 },
+          { splitId: 'rob', amount: 30 },
+        ],
+        spunto(),
+        { allowExtraIncome: true },
+      );
+      // 23.35 of the user's share can absorb 13.20 of overpayment, so 0 is left over.
+      expect(plan.extraIncome).toBe(0);
+
+      const big = planSettlementLink(
+        -100,
+        [
+          { splitId: 'gabrielle', amount: 30 },
+          { splitId: 'rob', amount: 70 },
+        ],
+        spunto(),
+        { allowExtraIncome: true },
+      );
+      // Adjustments 6.60 + 46.60 = 53.20; the share absorbs 23.35, so 29.85 is extra, all from Rob's pick.
+      expect(big.extraIncome).toBe(29.85);
+      expect(big.settlements).toEqual([
+        { split_id: 'gabrielle', amount: 30, amount_adjustment: 6.6, my_share_split_id: 'mine' },
+        { split_id: 'rob', amount: 40.15, amount_adjustment: 16.75, my_share_split_id: 'mine' },
+      ]);
+      expect(big.splitChanges).toContainEqual({ splitId: 'mine', parentTransactionId: 'spunto', from: 23.35, to: 0 });
+    });
+
+    it('refuses it for cash, which has no account to hold income', () => {
+      expectRefused(() => planSettlementLink(-71, [{ splitId: 'diva', amount: 71 }], empower), /Cash beyond the bill/);
+    });
   });
 
   it('keeps the purchase total the same', () => {

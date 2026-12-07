@@ -156,6 +156,19 @@ export interface SettlementPlan {
   settlements: PlannedSettlement[];
   /** Every split whose size changes, others' and the user's own, with absolute amounts. */
   splitChanges: SplitChange[];
+  /**
+   * What was paid beyond the whole purchase (Diva sent $71 for a $66.01 ride). It repays nothing,
+   * so it is recorded as income rather than lowering spending. 0 when the purchase absorbs it all.
+   */
+  extraIncome: number;
+}
+
+export interface PlanOptions {
+  /**
+   * Whether money beyond the whole purchase can become income. A Venmo or Zelle payment can: the
+   * extra is recorded as an income row in the payment's account. Cash has no account to hold it.
+   */
+  allowExtraIncome?: boolean;
 }
 
 /**
@@ -170,6 +183,7 @@ export const planSettlementLink = (
   paymentAmount: number,
   allocations: LinkAllocation[],
   splits: PlanSplit[],
+  { allowExtraIncome = false }: PlanOptions = {},
 ): SettlementPlan => {
   if (paymentAmount >= 0) throw new VenmoSettlementValidationError('Only money coming in can settle a split');
   if (allocations.length === 0) throw new VenmoSettlementValidationError('Choose at least one split');
@@ -229,6 +243,32 @@ export const planSettlementLink = (
     });
   }
 
+  // Someone paid more than the whole purchase: the user's share would go below zero. That money
+  // repays nothing, so it is taken back off the settlements (their split closes at the purchase's
+  // full remaining size and the user's share at 0) and recorded as income instead.
+  let extraIncome = 0;
+  for (const [myShareId, delta] of myShareDelta) {
+    const myShareFrom = Math.abs(splitById.get(myShareId)!.amount);
+    let overflow = roundCents(delta - myShareFrom);
+    if (overflow <= AMOUNT_TOLERANCE / 2) continue;
+    if (!allowExtraIncome) {
+      throw new VenmoSettlementValidationError(
+        `That is ${overflow.toFixed(2)} more than what is left of the purchase. Cash beyond the bill cannot be recorded.`,
+      );
+    }
+    extraIncome = roundCents(extraIncome + overflow);
+    myShareDelta.set(myShareId, myShareFrom);
+    // Last chosen first, so the earlier picks keep what the user typed for them.
+    for (const settlement of [...settlements].reverse()) {
+      if (overflow <= 0 || settlement.my_share_split_id !== myShareId || settlement.amount_adjustment <= 0) continue;
+      const taken = Math.min(overflow, settlement.amount_adjustment);
+      settlement.amount_adjustment = roundCents(settlement.amount_adjustment - taken);
+      settlement.amount = roundCents(settlement.amount - taken);
+      overflow = roundCents(overflow - taken);
+      if (settlement.amount_adjustment === 0) settlement.my_share_split_id = null;
+    }
+  }
+
   const splitChanges: SplitChange[] = [];
   for (const settlement of settlements) {
     if (settlement.amount_adjustment === 0) continue;
@@ -244,16 +284,8 @@ export const planSettlementLink = (
   for (const [myShareId, delta] of myShareDelta) {
     const myShare = splitById.get(myShareId)!;
     const from = Math.abs(myShare.amount);
-    const to = roundCents(from - delta);
-    // The others paid more than the whole purchase: there is nothing left for that to come out of,
-    // so the extra cannot be a repayment for this purchase.
-    if (to < 0) {
-      throw new VenmoSettlementValidationError(
-        `That would make your share of the purchase ${to.toFixed(2)}. The payment is more than what is left of it.`,
-      );
-    }
-    splitChanges.push({ splitId: myShareId, parentTransactionId: myShare.parentTransactionId, from, to });
+    splitChanges.push({ splitId: myShareId, parentTransactionId: myShare.parentTransactionId, from, to: roundCents(from - delta) });
   }
 
-  return { settlements, splitChanges };
+  return { settlements, splitChanges, extraIncome };
 };

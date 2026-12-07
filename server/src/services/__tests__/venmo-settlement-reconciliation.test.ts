@@ -95,6 +95,15 @@ vi.mock('../../db/supabase.js', () => ({
           tableData(table).push(...rows);
           return Promise.resolve({ data: rows, error: null });
         },
+        delete: () => ({
+          eq: (col: string, val: unknown) => {
+            state.writes.push(`${table}:delete`);
+            const remaining = tableData(table).filter((r) => r[col] !== val);
+            tableData(table).length = 0;
+            tableData(table).push(...remaining);
+            return Promise.resolve({ data: null, error: null });
+          },
+        }),
         update: (values: Record<string, unknown>) => ({
           eq: (col: string, val: unknown) => {
             state.writes.push(`${table}:update`);
@@ -254,6 +263,14 @@ describe('venmo-settlement-reconciliation', () => {
       expect(state.transactions[1]).toMatchObject({ transaction_type: 'return', is_venmo_settlement: false, needs_review: true });
     });
 
+    it('also deletes the income row a broken link made from money beyond the bill', async () => {
+      seedBasicScenario();
+      Object.assign(state.transactions[1], { transaction_type: 'transfer', is_venmo_settlement: true });
+      state.transactions.push({ id: 'extra', amount: -5, transaction_type: 'income', settlement_extra_of: 'venmo-deposit' });
+      await healVenmoSettlementsAfterSync();
+      expect(state.transactions.map((t) => t.id)).not.toContain('extra');
+    });
+
     it('does not touch a linked payment that still has its rows', async () => {
       seedBasicScenario();
       Object.assign(state.transactions[1], { transaction_type: 'transfer', is_venmo_settlement: true });
@@ -332,6 +349,8 @@ describe('venmo-settlement-reconciliation', () => {
           args: {
             p_venmo_transaction_id: 'venmo-deposit',
             p_settlements: [{ split_id: 'split-thomas', amount: 26, amount_adjustment: 1, my_share_split_id: 'split-mine' }],
+            p_extra_income: 0,
+            p_income_category_id: null,
           },
         },
       ]);
@@ -387,6 +406,8 @@ describe('venmo-settlement-reconciliation', () => {
           args: {
             p_venmo_transaction_id: null,
             p_settlements: [{ split_id: 'split-thomas', amount: 20, amount_adjustment: 0, my_share_split_id: null }],
+            p_extra_income: 0,
+            p_income_category_id: null,
           },
         },
       ]);

@@ -162,7 +162,7 @@ export const LinkRepaymentModal = ({ payment, onClose }: LinkRepaymentModalProps
             <div className="space-y-3">
               <p className="text-sm text-slate-300">
                 This payment repays a split, so it counts as a transfer rather than lowering your spending. Unlinking puts
-                back any split amounts it changed.
+                back any split amounts it changed, and removes any extra it recorded as income.
               </p>
               {error && <p className="text-sm text-rose-400">{error}</p>}
               <div className="flex justify-end gap-2">
@@ -262,6 +262,12 @@ export const LinkRepaymentModal = ({ payment, onClose }: LinkRepaymentModalProps
                   )}
                   {allocationsValid && previewIsCurrent && previewQuery.data && (
                     <RepaymentChanges changes={previewQuery.data.splitChanges} labelFor={labelFor} />
+                  )}
+                  {allocationsValid && previewIsCurrent && previewQuery.data && previewQuery.data.extraIncome > 0 && (
+                    <p className="text-sm text-amber-400">
+                      They paid {formatCurrency(previewQuery.data.extraIncome)} more than the whole purchase. That extra
+                      counts as income, as its own transaction.
+                    </p>
                   )}
                 </div>
               )}
