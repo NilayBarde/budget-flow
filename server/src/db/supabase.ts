@@ -53,6 +53,8 @@ export type Database = {
     pending: boolean;
     plaid_category: { primary?: string; detailed?: string } | null;
     type_manually_set: boolean;
+    type_source: 'user' | 'rule' | 'pair' | 'payback' | 'plaid' | 'keyword' | 'sign' | null;
+    paired_transaction_id: string | null;
     date_manually_set: boolean;
     notes: string | null;
     created_at: string;

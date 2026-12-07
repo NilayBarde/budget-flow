@@ -109,7 +109,7 @@ describe('reconcileCardPayments', () => {
     expect(changed.map(c => c.id)).toEqual(['bank-leg']);
     expect(changed[0].previous_type).toBe('expense');
     expect(state.updates).toHaveLength(1);
-    expect(state.updates[0].values).toEqual({ transaction_type: 'transfer', category_id: null, needs_review: false });
+    expect(state.updates[0].values).toEqual({ transaction_type: 'transfer', type_source: 'pair', category_id: null, needs_review: false });
     expect(state.updates[0].ids).toEqual(['bank-leg']);
   });
 
@@ -244,7 +244,7 @@ describe('retypeInvestmentsReadingAsCardBills', () => {
     expect(changed.map(c => c.id).sort()).toEqual(['bill', 'bill-2']);
     expect(state.updates).toHaveLength(1);
     expect(state.updates[0].ids.sort()).toEqual(['bill', 'bill-2']);
-    expect(state.updates[0].values).toEqual({ transaction_type: 'transfer', category_id: null, needs_review: false });
+    expect(state.updates[0].values).toEqual({ transaction_type: 'transfer', type_source: 'keyword', category_id: null, needs_review: false });
   });
 
   it('only asks the database for investments, and re-checks at write time that each is still one the user has not typed', async () => {

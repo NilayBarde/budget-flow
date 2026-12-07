@@ -1,5 +1,5 @@
 import { supabase } from '../db/supabase.js';
-import type { TransactionType } from './transaction-type.js';
+import type { DetectedType, TransactionType } from './transaction-type.js';
 
 export interface MerchantMapping {
   id: string;
@@ -56,6 +56,16 @@ export const resolveTransactionType = (
   if (ruleType === 'expense' || ruleType === 'return') return amount < 0 ? 'return' : 'expense';
   return ruleType;
 };
+
+/** `resolveTransactionType` that also says why: a merchant rule with a type wins as `rule`. */
+export const resolveTransactionTypeWithSource = (
+  detected: DetectedType,
+  mapping: MerchantMapping | undefined,
+  amount: number,
+): DetectedType =>
+  mapping?.default_transaction_type
+    ? { type: resolveTransactionType(detected.type, mapping, amount), source: 'rule' }
+    : detected;
 
 // Plaid transaction IDs are ~40 chars; batching keeps the generated query URL from
 // growing unbounded on large historical syncs.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectTransactionType, isVenmoAccount, venmoAccountIdsFrom } from '../transaction-type.js';
+import { detectTransactionType, detectTransactionTypeWithSource, isVenmoAccount, venmoAccountIdsFrom } from '../transaction-type.js';
 
 describe('detectTransactionType', () => {
   // ── Transfer detection via text patterns ──────────────────────────────
@@ -603,3 +603,24 @@ describe('venmoAccountIdsFrom', () => {
     expect(venmoAccountIdsFrom([])).toEqual(new Set());
   });
 });
+
+describe('detectTransactionTypeWithSource', () => {
+  it('names the step that decided', () => {
+    expect(detectTransactionTypeWithSource(-12.5, ['November interest'], null, 'savings')).toEqual({ type: 'income', source: 'keyword' });
+    expect(detectTransactionTypeWithSource(-34.14, ['AMEX RESY CREDIT'], { primary: 'TRANSFER_IN' }, 'credit card')).toEqual({ type: 'return', source: 'keyword' });
+    expect(detectTransactionTypeWithSource(500, ['MOBILE PAYMENT - THANK YOU'], null)).toEqual({ type: 'transfer', source: 'keyword' });
+    expect(detectTransactionTypeWithSource(60, ['FanDuel Sportsbook'], null)).toEqual({ type: 'expense', source: 'keyword' });
+    expect(detectTransactionTypeWithSource(12, ['Chipotle'], { primary: 'FOOD_AND_DRINK' })).toEqual({ type: 'expense', source: 'plaid' });
+    expect(detectTransactionTypeWithSource(100, ['Fidelity'], null, 'checking')).toEqual({ type: 'investment', source: 'keyword' });
+    expect(detectTransactionTypeWithSource(-2000, ['Acme'], { primary: 'INCOME' }, 'checking')).toEqual({ type: 'income', source: 'plaid' });
+    expect(detectTransactionTypeWithSource(-300, ['Acme'], { primary: 'TRANSFER_IN' }, 'checking')).toEqual({ type: 'transfer', source: 'plaid' });
+    expect(detectTransactionTypeWithSource(9.99, ['Something'], null)).toEqual({ type: 'expense', source: 'sign' });
+  });
+
+  it('agrees with detectTransactionType', () => {
+    expect(detectTransactionType(394.21, ['CONED BILL PAYMENT'], null)).toBe(
+      detectTransactionTypeWithSource(394.21, ['CONED BILL PAYMENT'], null).type,
+    );
+  });
+});
+

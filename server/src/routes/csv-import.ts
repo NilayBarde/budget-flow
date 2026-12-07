@@ -22,8 +22,8 @@ const upload = multer({
   },
 });
 
-import { detectTransactionType, type TransactionType } from '../services/transaction-type.js';
-import { loadMerchantMappings, resolveTransactionType } from '../services/merchant-mappings.js';
+import { detectTransactionType, detectTransactionTypeWithSource, type TransactionType } from '../services/transaction-type.js';
+import { loadMerchantMappings, resolveTransactionType, resolveTransactionTypeWithSource } from '../services/merchant-mappings.js';
 
 // Column mapping types for different CSV formats
 interface ColumnMapping {
@@ -510,8 +510,11 @@ router.post('/:accountId/import', upload.single('file'), async (req, res) => {
         // Check for merchant mapping (user's previous corrections)
         const merchantMapping = merchantMappings.find(description);
 
-        const detectedType = detectTransactionType(amount, [description]);
-        const transactionType = resolveTransactionType(detectedType, merchantMapping, amount);
+        const { type: transactionType, source: typeSource } = resolveTransactionTypeWithSource(
+          detectTransactionTypeWithSource(amount, [description]),
+          merchantMapping,
+          amount,
+        );
 
         // Categorize - only expenses and returns get categories
         // Income, investment, and transfer types don't need categories - the type is sufficient
@@ -540,6 +543,7 @@ router.post('/:accountId/import', upload.single('file'), async (req, res) => {
           merchant_display_name: merchantMapping?.display_name || displayName,
           category_id: categoryId,
           transaction_type: transactionType,
+          type_source: typeSource,
           type_manually_set: Boolean(merchantMapping?.default_transaction_type),
           is_split: false,
           is_recurring: false,

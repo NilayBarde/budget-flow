@@ -327,6 +327,8 @@ router.post('/', async (req, res) => {
       merchant_display_name: displayName,
       category_id: finalCategoryId,
       transaction_type: finalTransactionType,
+      // Typed in by the user, or defaulted from the sign when they left it blank
+      type_source: transaction_type ? 'user' : 'sign',
       is_split: false,
       is_recurring: false,
       needs_review: needsReview,
@@ -399,6 +401,7 @@ router.patch('/:id', async (req, res) => {
       // Flag the type as user-set so incoming Plaid updates don't overwrite it
       if (isCorrectingType) {
         updates.type_manually_set = true;
+        updates.type_source = 'user';
       }
 
       // Check if a mapping already exists for this merchant
@@ -438,6 +441,8 @@ router.patch('/:id', async (req, res) => {
         if (isCorrectingType) {
           bulkUpdates.transaction_type = updates.transaction_type;
           bulkUpdates.type_manually_set = true;
+          // The other rows follow the rule this edit just saved, not a choice made on each of them
+          bulkUpdates.type_source = 'rule';
         }
         bulkUpdates.needs_review = false; // Clear review flag for all matching transactions
 
