@@ -96,6 +96,7 @@ interface UpdateContext {
     original_description?: string | null;
     category_id?: string | null;
     plaid_category?: PlaidPFC | null;
+    date_manually_set?: boolean | null;
   } | null;
 }
 
@@ -111,11 +112,13 @@ export const buildTransactionUpdate = (tx: PlaidTransaction, { accountId, accoun
   const update: Record<string, unknown> = {
     account_id: accountId,
     amount: tx.amount,
-    date: tx.date,
     merchant_name: merchantName,
     original_description: tx.original_description || tx.name,
     pending: tx.pending,
   };
+
+  // A date the user moved by hand (a charge counted in another month) stays where they put it.
+  if (!existing?.date_manually_set) update.date = tx.date;
 
   if (!typeLocked) {
     update.transaction_type = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping);
@@ -400,7 +403,7 @@ export const applySyncResult = async ({
 
     const { data: existing, error: lookupError } = await supabase
       .from('transactions')
-      .select('merchant_name, merchant_display_name, transaction_type, original_description, category_id, plaid_category, is_venmo_settlement')
+      .select('merchant_name, merchant_display_name, transaction_type, original_description, category_id, plaid_category, is_venmo_settlement, date_manually_set')
       .eq('plaid_transaction_id', tx.transaction_id)
       .single();
 
