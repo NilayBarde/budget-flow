@@ -1,7 +1,7 @@
 import { supabase } from '../db/supabase.js';
 import { cleanMerchantName } from './categorizer.js';
 import { scaleSplits, type SplitInput } from './split-scaling.js';
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 // Plaid issues a pending authorization and, when it clears, a separate posted
 // transaction with a NEW transaction_id and a `pending_transaction_id` pointing
@@ -20,8 +20,19 @@ interface PendingRow {
   is_split: boolean;
   needs_review: boolean;
   split_dismissed: boolean | null;
-  splits: SplitInput[] | null;
+  splits: (SplitInput & { id: string })[] | null;
 }
+
+/**
+ * The id a pending split gets when it is copied onto the posted row. Derived from both ids rather
+ * than random, so a sync retried after the copy (which then skips copying) still knows which new
+ * split each old one became, and can move its repayments there.
+ */
+export const postedSplitId = (postedLocalId: string, pendingSplitId: string): string => {
+  const hex = createHash('sha256').update(`posted-split:${postedLocalId}:${pendingSplitId}`).digest('hex');
+  // Shaped as a version 4 UUID so the uuid column accepts it.
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+};
 
 // When a posted transaction supersedes a pending one, migrate the user's edits
 // from the pending row onto the just-inserted posted row, then delete the
@@ -35,7 +46,7 @@ export async function reconcilePendingTransaction(
 
   const { data: pending, error: lookupError } = await supabase
     .from('transactions')
-    .select('id, amount, category_id, notes, merchant_display_name, merchant_name, is_split, needs_review, split_dismissed, splits:transaction_splits(amount, description, is_my_share)')
+    .select('id, amount, category_id, notes, merchant_display_name, merchant_name, is_split, needs_review, split_dismissed, splits:transaction_splits(id, amount, description, is_my_share)')
     .eq('plaid_transaction_id', pendingPlaidTxId)
     .maybeSingle();
 
@@ -81,14 +92,31 @@ export async function reconcilePendingTransaction(
   // If the count is unknown, do not guess "none": a wrong guess doubles the splits.
   if (countError) throw countError;
 
-  if (p.is_split && splits.length && !existingSplitCount) {
-    const scaled = scaleSplits(splits, postedAmount);
+  // Repayments recorded against the pending splits (Venmo, Zelle or cash). They point at split ids,
+  // and those splits are deleted with the pending row, so they must move to the new splits first or
+  // every link on a charge made while it was pending is silently lost when it posts.
+  const pendingSplitIds = splits.map(s => s.id);
+  let repaidSplitIds = new Set<string>();
+  if (pendingSplitIds.length) {
+    const { data: settlementRows, error: settlementsError } = await supabase
+      .from('transaction_split_settlements')
+      .select('split_id')
+      .in('split_id', pendingSplitIds);
+    if (settlementsError) throw settlementsError;
+    repaidSplitIds = new Set(((settlementRows ?? []) as { split_id: string }[]).map(r => r.split_id));
+  }
+
+  // Splits on the pending row mean it was split, whatever its flag says; copying on the flag alone
+  // would delete those splits, and any repayments on them, with the pending row.
+  if (splits.length && !existingSplitCount) {
+    // A repaid split was sized by the payment, so it keeps its amount; the rest absorb any tip.
+    const scaled = scaleSplits(splits, postedAmount, splits.map(s => repaidSplitIds.has(s.id)));
     const { error: markError } = await supabase.from('transactions').update({ is_split: true }).eq('id', postedLocalId);
     if (markError) throw markError;
 
     const { error: splitError } = await supabase.from('transaction_splits').insert(
-      scaled.map(s => ({
-        id: randomUUID(),
+      scaled.map((s, i) => ({
+        id: postedSplitId(postedLocalId, splits[i].id),
         parent_transaction_id: postedLocalId,
         amount: s.amount,
         description: s.description,
@@ -97,6 +125,55 @@ export async function reconcilePendingTransaction(
       }))
     );
     if (splitError) throw splitError;
+  }
+
+  // Move each repayment, and the record of which own share absorbed a difference, to the matching
+  // new split. Runs on a retry too: the new ids are derived, so the mapping is the same. A retry of
+  // an attempt made before ids were derived finds random ids instead, so it matches on label and
+  // whose share it is. A split with no match keeps its repayments where they are: they go with the
+  // pending row, and the sync's cleanup returns the payment to the review list rather than leaving
+  // a link that points at no split.
+  if (splits.length) {
+    const { data: postedRows, error: postedError } = await supabase
+      .from('transaction_splits')
+      .select('id, description, is_my_share')
+      .eq('parent_transaction_id', postedLocalId);
+    if (postedError) throw postedError;
+    const posted = (postedRows ?? []) as { id: string; description: string; is_my_share: boolean }[];
+    const claimed = new Set<string>();
+    const targetFor = (pendingSplit: (typeof splits)[number]): string | null => {
+      const derived = postedSplitId(postedLocalId, pendingSplit.id);
+      const match =
+        posted.find((s) => s.id === derived && !claimed.has(s.id)) ??
+        posted.find(
+          (s) => !claimed.has(s.id) && s.description === pendingSplit.description && s.is_my_share === pendingSplit.is_my_share,
+        );
+      if (!match) return null;
+      claimed.add(match.id);
+      return match.id;
+    };
+
+    for (const pendingSplit of splits) {
+      const newId = targetFor(pendingSplit);
+      if (!newId) {
+        if (repaidSplitIds.has(pendingSplit.id)) {
+          console.warn(`Pending split ${pendingSplit.id} has no match on posted row ${postedLocalId}; its repayments return to review`);
+        }
+        continue;
+      }
+      if (repaidSplitIds.has(pendingSplit.id)) {
+        const { error } = await supabase
+          .from('transaction_split_settlements')
+          .update({ split_id: newId })
+          .eq('split_id', pendingSplit.id);
+        if (error) throw error;
+      }
+      const { error: myShareError } = await supabase
+        .from('transaction_split_settlements')
+        .update({ my_share_split_id: newId })
+        .eq('my_share_split_id', pendingSplit.id);
+      if (myShareError) throw myShareError;
+    }
   }
 
   // 3) Carry tags over.
@@ -112,7 +189,7 @@ export async function reconcilePendingTransaction(
     if (error) throw error;
   }
 
-  // 4) Remove the superseded pending row (its splits/tags cascade via FK).
+  // 4) Remove the superseded pending row (its splits/tags cascade via FK; its repayments moved above).
   const { error: deleteError } = await supabase.from('transactions').delete().eq('id', p.id);
   if (deleteError) throw deleteError;
   return true;
