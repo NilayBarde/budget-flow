@@ -2,7 +2,7 @@ import { supabase } from '../db/supabase.js';
 import { findCardPaymentCounterparts, type PairingRow } from './card-payment-pairing.js';
 import type { PlaidPFC } from './categorizer.js';
 import { loadMerchantMappings } from './merchant-mappings.js';
-import { detectTransactionType, isCashAccount, isCreditCardAccount, type TransactionType } from './transaction-type.js';
+import { detectTransactionType, isCashAccount, isCreditCardAccount, type TransactionType, type TypeSource } from './transaction-type.js';
 
 const PAGE_SIZE = 1000;
 const UPDATE_CHUNK_SIZE = 200;
@@ -78,11 +78,15 @@ const loadTransactions = async (
  * typed in the meantime is never overwritten. `onlyIfCurrently` limits the write to rows that
  * still have that type; without it, rows that became a transfer or an investment are skipped.
  */
-const retypeAsTransfers = async (ids: string[], onlyIfCurrently?: TransactionType): Promise<void> => {
+const retypeAsTransfers = async (
+  ids: string[],
+  source: TypeSource,
+  onlyIfCurrently?: TransactionType,
+): Promise<void> => {
   for (let i = 0; i < ids.length; i += UPDATE_CHUNK_SIZE) {
     const guarded = supabase
       .from('transactions')
-      .update({ transaction_type: 'transfer', category_id: null, needs_review: false })
+      .update({ transaction_type: 'transfer', type_source: source, category_id: null, needs_review: false })
       .in('id', ids.slice(i, i + UPDATE_CHUNK_SIZE))
       .or('type_manually_set.is.null,type_manually_set.eq.false');
     const { error } = await (onlyIfCurrently
@@ -130,7 +134,7 @@ export const reconcileCardPayments = async ({
   const idsToRetype = new Set(findCardPaymentCounterparts(pairingRows));
   const changed = transactions.filter(t => idsToRetype.has(t.id));
 
-  if (apply) await retypeAsTransfers([...idsToRetype]);
+  if (apply) await retypeAsTransfers([...idsToRetype], 'pair');
 
   return changed.map(toPaired);
 };
@@ -155,7 +159,8 @@ export const retypeInvestmentsReadingAsCardBills = async ({
         'transfer',
   );
 
-  if (apply) await retypeAsTransfers(cardBills.map(t => t.id), 'investment');
+  // Typed from the raw card bill wording, not from a matched leg
+  if (apply) await retypeAsTransfers(cardBills.map(t => t.id), 'keyword', 'investment');
 
   return cardBills.map(toPaired);
 };

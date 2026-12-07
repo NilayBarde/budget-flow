@@ -143,6 +143,23 @@ export const venmoAccountIdsFrom = (
   new Set(accounts.filter((a) => isVenmoAccount(a.institution_name, a.account_name)).map((a) => a.id));
 
 /**
+ * How a transaction's type was decided, stored in transactions.type_source:
+ * - user: the user set it by hand
+ * - rule: a merchant rule with a type
+ * - pair: card payment pairing found the other leg in another account
+ * - payback: linked to a split as someone paying the user back
+ * - plaid: Plaid's category
+ * - keyword: a text pattern (interest, statement credit, card payment, betting site, broker)
+ * - sign: nothing else applied, so money out is an expense and money in a return
+ */
+export type TypeSource = 'user' | 'rule' | 'pair' | 'payback' | 'plaid' | 'keyword' | 'sign';
+
+export interface DetectedType {
+  type: TransactionType;
+  source: TypeSource;
+}
+
+/**
  * Detect transaction type based on amount and patterns.
  *
  * Priority: interest earned > card statement credits > transfers > betting sites > investments >
@@ -154,13 +171,13 @@ export const venmoAccountIdsFrom = (
  * @param accountType - Optional type of the account the transaction belongs to
  * @param isVenmo - Optional: true when the transaction belongs to a linked Venmo account
  */
-export const detectTransactionType = (
+export const detectTransactionTypeWithSource = (
   amount: number,
   texts: string[],
   plaidPFC?: PlaidPFC | null,
   accountType?: string | null,
   isVenmo?: boolean,
-): TransactionType => {
+): DetectedType => {
   const hasSpendingCategory = Boolean(
     plaidPFC?.primary && SPENDING_PFC_PRIMARY.includes(plaidPFC.primary),
   );
@@ -176,7 +193,7 @@ export const detectTransactionType = (
     texts.some((text) => INTEREST_PATTERN.test(text)) &&
     !texts.some((text) => INTEREST_TRANSFER_PATTERN.test(text))
   ) {
-    return 'income';
+    return { type: 'income', source: 'keyword' };
   }
 
   // A statement credit on a card (an Amex Resy or Equinox credit) is money back for spending, even
@@ -187,21 +204,21 @@ export const detectTransactionType = (
     plaidPFC?.primary !== 'LOAN_PAYMENTS' &&
     texts.some((text) => STATEMENT_CREDIT_WORDS.test(text))
   ) {
-    return 'return';
+    return { type: 'return', source: 'keyword' };
   }
 
   // Check for TRANSFERS before investments
   const matchesTransferPattern = texts.some((text) =>
     transferPatterns.some((pattern) => pattern.test(text)),
   );
-  if (matchesTransferPattern) return 'transfer';
+  if (matchesTransferPattern) return { type: 'transfer', source: 'keyword' };
 
   // A betting site is spending going in and a return coming out, whatever category Plaid chose.
-  if (isGamblingOperator(texts)) return amount < 0 ? 'return' : 'expense';
+  if (isGamblingOperator(texts)) return { type: amount < 0 ? 'return' : 'expense', source: 'keyword' };
 
   // Plaid says it's spending and nothing says money moved between accounts. Money coming
   // in against a spending category is a refund.
-  if (hasSpendingCategory) return amount < 0 ? 'return' : 'expense';
+  if (hasSpendingCategory) return { type: amount < 0 ? 'return' : 'expense', source: 'plaid' };
 
   // Check for INVESTMENTS (after transfers ruled out)
   const matchesInvestmentPattern = texts.some((text) =>
@@ -210,7 +227,7 @@ export const detectTransactionType = (
   // Money arriving in a cash account from a brokerage (selling shares, moving cash out) is the
   // user's own money changing accounts, not a new investment.
   const fromBrokerageToCash = amount < 0 && isCashAccount(accountType);
-  if (matchesInvestmentPattern) return fromBrokerageToCash ? 'transfer' : 'investment';
+  if (matchesInvestmentPattern) return { type: fromBrokerageToCash ? 'transfer' : 'investment', source: 'keyword' };
 
   // Check Plaid's personal_finance_category
   const pfcPrimary = plaidPFC?.primary;
@@ -222,7 +239,7 @@ export const detectTransactionType = (
     pfcDetailed?.includes('INVESTMENT') ||
     (pfcDetailed?.includes('RETIREMENT') && pfcPrimary !== 'INCOME')
   ) {
-    return fromBrokerageToCash ? 'transfer' : 'investment';
+    return { type: fromBrokerageToCash ? 'transfer' : 'investment', source: 'plaid' };
   }
 
   // A Venmo account's ordinary P2P activity carries the same TRANSFER_IN/TRANSFER_OUT primary as
@@ -230,15 +247,25 @@ export const detectTransactionType = (
   // settlement match (venmo-settlement-reconciliation.ts) should make a Venmo transaction a
   // `transfer`; letting this generic PFC check do it here would hide every *unmatched* Venmo
   // payment from spend totals permanently, since nothing else re-detects its type afterward.
-  if (pfcPrimary && TRANSFER_PFC_PRIMARY_PATTERN.test(pfcPrimary) && !isVenmo) return 'transfer';
+  if (pfcPrimary && TRANSFER_PFC_PRIMARY_PATTERN.test(pfcPrimary) && !isVenmo) return { type: 'transfer', source: 'plaid' };
 
   if (pfcPrimary === 'INCOME') {
     // A credit card never receives income. Money arriving on one is the bank paying the
     // card (Plaid sometimes tags that INCOME, e.g. "Payment - Bilt Housing" as
     // INCOME_RENTAL), which is a transfer between the user's own accounts.
-    return isCreditCardAccount(accountType) && amount < 0 ? 'transfer' : 'income';
+    return { type: isCreditCardAccount(accountType) && amount < 0 ? 'transfer' : 'income', source: 'plaid' };
   }
 
   // Money coming in with no other signal is a return; money going out is an expense.
-  return amount < 0 ? 'return' : 'expense';
+  return { type: amount < 0 ? 'return' : 'expense', source: 'sign' };
 };
+
+/** The type alone, for callers that do not record why. */
+export const detectTransactionType = (
+  amount: number,
+  texts: string[],
+  plaidPFC?: PlaidPFC | null,
+  accountType?: string | null,
+  isVenmo?: boolean,
+): TransactionType =>
+  detectTransactionTypeWithSource(amount, texts, plaidPFC, accountType, isVenmo).type;

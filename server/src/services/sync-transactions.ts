@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { supabase } from '../db/supabase.js';
 import { categorizeForSpending, cleanMerchantName, type PlaidPFC } from './categorizer.js';
-import { detectTransactionType, type TransactionType } from './transaction-type.js';
-import { loadManuallyTypedIds, loadMerchantMappings, resolveTransactionType, type MerchantMapping } from './merchant-mappings.js';
+import { detectTransactionTypeWithSource, type TransactionType } from './transaction-type.js';
+import { loadManuallyTypedIds, loadMerchantMappings, resolveTransactionTypeWithSource, type MerchantMapping } from './merchant-mappings.js';
 import { reconcilePendingTransaction } from './pending-reconciliation.js';
 import { reconcileCardPaymentsAfterSync } from './card-payment-reconciliation.js';
 import { healVenmoSettlementsAfterSync } from './venmo-settlement-reconciliation.js';
@@ -36,7 +36,11 @@ interface NewRowContext {
 export const buildNewTransactionRow = (tx: PlaidTransaction, { accountId, accountType, isVenmo, mapping, categoryMap }: NewRowContext) => {
   const plaidPFC = tx.personal_finance_category as PlaidPFC | undefined;
   const texts = [tx.merchant_name || '', tx.name || '', tx.original_description || ''];
-  const transactionType = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping, tx.amount);
+  const { type: transactionType, source: typeSource } = resolveTransactionTypeWithSource(
+    detectTransactionTypeWithSource(tx.amount, texts, plaidPFC, accountType, isVenmo),
+    mapping,
+    tx.amount,
+  );
 
   let categoryId: string | null = null;
   let needsReview = false;
@@ -68,6 +72,7 @@ export const buildNewTransactionRow = (tx: PlaidTransaction, { accountId, accoun
     merchant_display_name: mapping?.display_name || cleanMerchantName(tx.merchant_name || tx.name),
     category_id: categoryId,
     transaction_type: transactionType as TransactionType,
+    type_source: typeSource,
     type_manually_set: Boolean(mapping?.default_transaction_type),
     is_split: false,
     is_recurring: false,
@@ -121,7 +126,13 @@ export const buildTransactionUpdate = (tx: PlaidTransaction, { accountId, accoun
   if (!existing?.date_manually_set) update.date = tx.date;
 
   if (!typeLocked) {
-    update.transaction_type = resolveTransactionType(detectTransactionType(tx.amount, texts, plaidPFC, accountType, isVenmo), mapping, tx.amount);
+    const resolved = resolveTransactionTypeWithSource(
+      detectTransactionTypeWithSource(tx.amount, texts, plaidPFC, accountType, isVenmo),
+      mapping,
+      tx.amount,
+    );
+    update.transaction_type = resolved.type;
+    update.type_source = resolved.source;
   }
 
   // merchant_display_name is user editable and wins in the UI, so only refresh it while it still

@@ -18,7 +18,7 @@ vi.mock('../../db/supabase.js', () => ({
 }));
 
 // Import AFTER the mock is set up
-const { loadMerchantMappings, loadManuallyTypedIds, resolveTransactionType } =
+const { loadMerchantMappings, loadManuallyTypedIds, resolveTransactionType, resolveTransactionTypeWithSource } =
   await import('../merchant-mappings.js');
 
 const mapping = (overrides: Partial<MerchantMapping> = {}): MerchantMapping => ({
@@ -150,3 +150,15 @@ describe('resolveTransactionType', () => {
     expect(resolveTransactionType('transfer', undefined, 25)).toBe('transfer');
   });
 });
+
+describe('resolveTransactionTypeWithSource', () => {
+  it('marks a rule with a type as the source', () => {
+    expect(resolveTransactionTypeWithSource({ type: 'transfer', source: 'keyword' }, mapping(), 25)).toEqual({ type: 'expense', source: 'rule' });
+  });
+
+  it('keeps the detected source when no rule sets a type', () => {
+    expect(resolveTransactionTypeWithSource({ type: 'transfer', source: 'plaid' }, mapping({ default_transaction_type: null }), 25)).toEqual({ type: 'transfer', source: 'plaid' });
+    expect(resolveTransactionTypeWithSource({ type: 'expense', source: 'sign' }, undefined, 25)).toEqual({ type: 'expense', source: 'sign' });
+  });
+});
+

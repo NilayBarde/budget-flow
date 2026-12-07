@@ -83,7 +83,7 @@ export const applyVenmoTypeFixes = async (fixes: VenmoTypeFix[]): Promise<void> 
   for (const fix of fixes) {
     const { error } = await supabase
       .from('transactions')
-      .update({ transaction_type: fix.next_type, needs_review: true })
+      .update({ transaction_type: fix.next_type, type_source: null, needs_review: true })
       .eq('id', fix.id);
     if (error) throw error;
   }

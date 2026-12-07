@@ -170,6 +170,11 @@ const newRow = (t: PlaidTx, overrides: Partial<Parameters<typeof buildNewTransac
   buildNewTransactionRow(t, { accountId: 'acct-1', accountType: 'checking', mapping: undefined, categoryMap, ...overrides });
 
 describe('buildNewTransactionRow', () => {
+  it('records why the row got its type', () => {
+    expect(newRow(tx()).type_source).toBe('plaid');
+    expect(newRow(tx(), { mapping: mapping({ default_transaction_type: 'transfer' }) }).type_source).toBe('rule');
+  });
+
   it('builds an expense row with the Plaid category, cleaned display name and stored Plaid category', () => {
     const row = newRow(tx());
 
@@ -329,6 +334,11 @@ const update = (t: PlaidTx, overrides: Partial<Parameters<typeof buildTransactio
   });
 
 describe('buildTransactionUpdate', () => {
+  it('records the source with a re-detected type, and leaves it alone on a locked row', () => {
+    expect(update(tx(), { mapping: mapping({ default_transaction_type: 'transfer' }) }).type_source).toBe('rule');
+    expect(update(tx(), { typeLocked: true })).not.toHaveProperty('type_source');
+  });
+
   it('keeps a date the user moved by hand', () => {
     const result = update(tx({ amount: 20, date: '2026-11-05' }), {
       existing: { merchant_name: 'Starbucks', merchant_display_name: 'Starbucks', date_manually_set: true },
