@@ -6,7 +6,7 @@
  *   npx tsx --env-file=.env src/scripts/backfill-type-source.ts --apply
  *
  * Only rows whose type_source is still NULL are touched, so it is safe to run again. A row gets:
- *   payback  when it is a linked payback
+ *   payback  when it is a linked payback, or a row a payback added (extra income, a netted expense)
  *   rule     when the user locked it and a merchant rule gives that same type
  *   user     when the user locked it otherwise
  *   pair     when card payment pairing pairs it as a transfer
@@ -39,6 +39,7 @@ interface Row {
   transaction_type: TransactionType;
   type_manually_set: boolean | null;
   is_venmo_settlement: boolean | null;
+  settlement_extra_of: string | null;
   plaid_category: PlaidPFC | null;
 }
 
@@ -47,7 +48,7 @@ const loadRows = async (): Promise<Row[]> => {
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await supabase
       .from('transactions')
-      .select('id, account_id, date, amount, merchant_name, original_description, transaction_type, type_manually_set, is_venmo_settlement, plaid_category')
+      .select('id, account_id, date, amount, merchant_name, original_description, transaction_type, type_manually_set, is_venmo_settlement, settlement_extra_of, plaid_category')
       .is('type_source', null)
       .order('id')
       .range(from, from + PAGE_SIZE - 1);
@@ -109,7 +110,7 @@ const main = async () => {
   const unknown: Row[] = [];
   for (const r of rows) {
     let source: TypeSource | null = null;
-    if (r.is_venmo_settlement) source = 'payback';
+    if (r.is_venmo_settlement || r.settlement_extra_of) source = 'payback';
     else if (r.type_manually_set) {
       const mapping = mappings.find(r.merchant_name, r.original_description);
       source = mapping?.default_transaction_type &&
