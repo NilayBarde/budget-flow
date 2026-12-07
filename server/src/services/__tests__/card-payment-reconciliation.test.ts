@@ -108,9 +108,42 @@ describe('reconcileCardPayments', () => {
 
     expect(changed.map(c => c.id)).toEqual(['bank-leg']);
     expect(changed[0].previous_type).toBe('expense');
-    expect(state.updates).toHaveLength(1);
     expect(state.updates[0].values).toEqual({ transaction_type: 'transfer', type_source: 'pair', category_id: null, needs_review: false });
     expect(state.updates[0].ids).toEqual(['bank-leg']);
+    // Then each leg records the other as its partner
+    expect(state.updates.slice(1).map(u => [u.values, u.guards])).toEqual([
+      [{ paired_transaction_id: 'card-leg' }, [['eq', 'id', 'bank-leg']]],
+      [{ paired_transaction_id: 'bank-leg' }, [['eq', 'id', 'card-leg']]],
+    ]);
+  });
+
+  it('pairs a move between two cash accounts, demoting a cash leg stored as an investment', async () => {
+    state.accounts = [
+      { id: 'capone', account_type: 'checking', institution_name: 'Capital One', account_name: '360 Checking' },
+      { id: 'wf', account_type: 'checking', institution_name: 'Wealthfront', account_name: 'Cash' },
+    ];
+    state.transactions = [
+      tx({ id: 'out', account_id: 'capone', amount: 7500, date: today(), transaction_type: 'investment', merchant_name: 'Wealthfront', plaid_category: { primary: 'TRANSFER_OUT' } }),
+      tx({ id: 'in', account_id: 'wf', amount: -7500, date: today(), transaction_type: 'transfer', merchant_name: 'Capital One (Account ****8271)', plaid_category: { primary: 'TRANSFER_IN' } }),
+    ];
+
+    const changed = await reconcileCardPayments();
+
+    expect(changed.map(c => c.id)).toEqual(['out']);
+    const retype = state.updates.find(u => u.ids.includes('out'))!;
+    expect(retype.values).toMatchObject({ transaction_type: 'transfer', type_source: 'pair' });
+    expect(retype.guards).toContainEqual(['eq', 'transaction_type', 'investment']);
+    expect(state.updates.filter(u => 'paired_transaction_id' in (u.values as object))).toHaveLength(2);
+  });
+
+  it('does not rewrite a partner that is already saved', async () => {
+    withPaymentPair();
+    state.transactions = (state.transactions as Record<string, unknown>[]).map(t =>
+      t.id === 'card-leg' ? { ...t, paired_transaction_id: 'bank-leg' } : t.id === 'bank-leg' ? { ...t, paired_transaction_id: 'card-leg', transaction_type: 'transfer' } : t);
+
+    await reconcileCardPayments();
+
+    expect(state.updates).toEqual([]);
   });
 
   it('re-checks at write time so a row typed by hand, or already a transfer or investment, is never overwritten', async () => {

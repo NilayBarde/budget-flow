@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findCardPaymentCounterparts, type PairingRow } from '../card-payment-pairing.js';
+import { findCardPaymentCounterparts, type PairingRow, findCashTransferPairs, findTransferPairs } from '../card-payment-pairing.js';
 
 let counter = 0;
 const row = (overrides: Partial<PairingRow> = {}): PairingRow => ({
@@ -268,8 +268,8 @@ describe('findCardPaymentCounterparts', () => {
     });
   });
 
-  it('matches within 3 days and not at 4', () => {
-    const card = cardInflow({ date: '2026-08-06' });
+  it('matches within 7 days and not at 8', () => {
+    const card = cardInflow({ date: '2026-08-10' });
     expect(findCardPaymentCounterparts([card, bankOutflow({ date: '2026-08-03' })])).toHaveLength(1);
     expect(findCardPaymentCounterparts([card, bankOutflow({ date: '2026-08-02' })])).toEqual([]);
   });
@@ -356,5 +356,48 @@ describe('findCardPaymentCounterparts', () => {
   it('ignores zero amounts and an empty list', () => {
     expect(findCardPaymentCounterparts([])).toEqual([]);
     expect(findCardPaymentCounterparts([cardInflow({ amount: 0 }), bankOutflow({ amount: 0 })])).toEqual([]);
+  });
+});
+
+describe('findCashTransferPairs', () => {
+  const cash = (over: Partial<PairingRow>): PairingRow => ({
+    id: 'x', account_id: 'a', amount: 0, date: '2026-03-10', transaction_type: 'transfer',
+    is_credit_card: false, is_cash_account: true, plaid_primary: 'TRANSFER_OUT', ...over,
+  });
+  const out = cash({ id: 'out', account_id: 'capone', amount: 741, plaid_primary: 'TRANSFER_OUT' });
+  const arrival = cash({ id: 'in', account_id: 'wf', amount: -741, date: '2026-03-12', plaid_primary: 'TRANSFER_IN' });
+
+  it('pairs the same amount leaving one cash account and arriving in another', () => {
+    expect(findCashTransferPairs([out, arrival])).toEqual([{ outId: 'out', inId: 'in' }]);
+  });
+
+  it('needs transfer evidence on both legs', () => {
+    expect(findCashTransferPairs([out, { ...arrival, transaction_type: 'return', plaid_primary: 'GENERAL_MERCHANDISE' }])).toEqual([]);
+    expect(findCashTransferPairs([out, { ...arrival, transaction_type: 'return', plaid_primary: null }])).toEqual([]);
+  });
+
+  it('never pairs a Venmo row, a card, or a row the user typed as something else', () => {
+    expect(findCashTransferPairs([out, { ...arrival, is_venmo: true }])).toEqual([]);
+    expect(findCashTransferPairs([out, { ...arrival, is_cash_account: false, is_credit_card: true }])).toEqual([]);
+    expect(findCashTransferPairs([out, { ...arrival, type_manually_set: true, transaction_type: 'income' }])).toEqual([]);
+  });
+
+  it('skips a leg with two possible partners', () => {
+    const second = { ...arrival, id: 'in-2', account_id: 'savings' };
+    expect(findCashTransferPairs([out, arrival, second])).toEqual([]);
+  });
+
+  it('stays within the window and in different accounts', () => {
+    expect(findCashTransferPairs([out, { ...arrival, date: '2026-03-18' }])).toEqual([]);
+    expect(findCashTransferPairs([out, { ...arrival, account_id: 'capone' }])).toEqual([]);
+  });
+});
+
+describe('findTransferPairs', () => {
+  it('does not reuse a card payment leg for a cash pair', () => {
+    const bank: PairingRow = { id: 'bank', account_id: 'wf', amount: 500, date: '2026-03-10', transaction_type: 'transfer', is_credit_card: false, is_cash_account: true, plaid_primary: 'LOAN_PAYMENTS', plaid_detailed: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' };
+    const card: PairingRow = { id: 'card', account_id: 'amex', amount: -500, date: '2026-03-11', transaction_type: 'transfer', is_credit_card: true, is_cash_account: false, plaid_primary: 'LOAN_PAYMENTS' };
+    const otherCash: PairingRow = { id: 'cash-in', account_id: 'capone', amount: -500, date: '2026-03-11', transaction_type: 'transfer', is_credit_card: false, is_cash_account: true, plaid_primary: 'TRANSFER_IN' };
+    expect(findTransferPairs([bank, card, otherCash])).toEqual([{ outId: 'bank', inId: 'card' }]);
   });
 });

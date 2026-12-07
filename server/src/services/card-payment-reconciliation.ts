@@ -1,8 +1,8 @@
 import { supabase } from '../db/supabase.js';
-import { findCardPaymentCounterparts, type PairingRow } from './card-payment-pairing.js';
+import { findTransferPairs, type PairingRow, type TransferPair } from './card-payment-pairing.js';
 import type { PlaidPFC } from './categorizer.js';
 import { loadMerchantMappings } from './merchant-mappings.js';
-import { detectTransactionType, isCashAccount, isCreditCardAccount, type TransactionType, type TypeSource } from './transaction-type.js';
+import { detectTransactionType, isCashAccount, isCreditCardAccount, isVenmoAccount, type TransactionType, type TypeSource } from './transaction-type.js';
 
 const PAGE_SIZE = 1000;
 const UPDATE_CHUNK_SIZE = 200;
@@ -21,6 +21,7 @@ interface TransactionRow {
   transaction_type: TransactionType;
   type_manually_set: boolean | null;
   plaid_category: { primary?: string | null; detailed?: string | null } | null;
+  paired_transaction_id?: string | null;
 }
 
 export interface PairedTransaction {
@@ -57,7 +58,7 @@ const loadTransactions = async (
   for (let from = 0; ; from += PAGE_SIZE) {
     let query = supabase
       .from('transactions')
-      .select('id, account_id, amount, date, merchant_name, original_description, transaction_type, type_manually_set, plaid_category')
+      .select('id, account_id, amount, date, merchant_name, original_description, transaction_type, type_manually_set, plaid_category, paired_transaction_id')
       // id breaks date ties so pages never skip or repeat a row
       .order('date', { ascending: false })
       .order('id')
@@ -97,8 +98,24 @@ const retypeAsTransfers = async (
 };
 
 /**
- * Type both legs of every credit card payment as a transfer. See card-payment-pairing for the
- * matching rules. Returns the rows that were (or, when apply is false, would be) retyped.
+ * Record each leg's partner in paired_transaction_id, on both sides. Only rows whose partner
+ * changed are written. Setting a partner never changes a type, so hand typed rows get it too.
+ */
+const savePartners = async (pairs: TransferPair[], byId: Map<string, TransactionRow>): Promise<void> => {
+  for (const { outId, inId } of pairs) {
+    for (const [id, partner] of [[outId, inId], [inId, outId]] as const) {
+      if (byId.get(id)?.paired_transaction_id === partner) continue;
+      const { error } = await supabase.from('transactions').update({ paired_transaction_id: partner }).eq('id', id);
+      if (error) throw error;
+    }
+  }
+};
+
+/**
+ * Type both legs of every move between the user's own accounts as a transfer and record each
+ * leg's partner: credit card payments, and moves between two cash accounts. See
+ * card-payment-pairing for the matching rules. Returns the rows that were (or, when apply is
+ * false, would be) retyped.
  */
 export const reconcileCardPayments = async ({
   sinceDate = new Date(Date.now() - DEFAULT_LOOKBACK_DAYS * DAY_MS).toISOString().slice(0, 10),
@@ -124,6 +141,7 @@ export const reconcileCardPayments = async ({
         Boolean(t.type_manually_set) || Boolean(mappings.find(t.merchant_name, t.original_description)?.default_transaction_type),
       is_credit_card: isCreditCardAccount(account?.account_type),
       is_cash_account: isCashAccount(account?.account_type),
+      is_venmo: isVenmoAccount(account?.institution_name, account?.account_name),
       plaid_primary: t.plaid_category?.primary ?? null,
       plaid_detailed: t.plaid_category?.detailed ?? null,
       description: [t.merchant_name, t.original_description].filter(Boolean).join(' '),
@@ -131,10 +149,22 @@ export const reconcileCardPayments = async ({
     };
   });
 
-  const idsToRetype = new Set(findCardPaymentCounterparts(pairingRows));
-  const changed = transactions.filter(t => idsToRetype.has(t.id));
+  const pairs = findTransferPairs(pairingRows);
+  const byId = new Map(transactions.map(t => [t.id, t]));
+  const changed = pairs
+    .flatMap(pair => [pair.outId, pair.inId])
+    .map(id => byId.get(id)!)
+    .filter(t => t.transaction_type !== 'transfer');
 
-  if (apply) await retypeAsTransfers([...idsToRetype], 'pair');
+  if (apply) {
+    // A cash to cash leg can be stored as an investment (money parked in a savings account); the
+    // other leg landing in a cash account shows it never left the user's cash.
+    const investments = changed.filter(t => t.transaction_type === 'investment').map(t => t.id);
+    const others = changed.filter(t => t.transaction_type !== 'investment').map(t => t.id);
+    await retypeAsTransfers(others, 'pair');
+    await retypeAsTransfers(investments, 'pair', 'investment');
+    await savePartners(pairs, byId);
+  }
 
   return changed.map(toPaired);
 };
