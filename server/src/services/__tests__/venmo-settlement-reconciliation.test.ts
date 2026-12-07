@@ -13,8 +13,8 @@ const state = {
   rangeCalls: [] as { table: string; from: number; to: number }[],
   /** Every write, in order, as `table:op`. */
   writes: [] as string[],
-  /** Make every insert into this table fail, like a dropped connection mid-match. */
-  failInsertInto: null as string | null,
+  /** Every supabase.rpc call, in order. */
+  rpcCalls: [] as { fn: string; args: Record<string, unknown> }[],
 };
 
 const resetState = () => {
@@ -27,7 +27,7 @@ const resetState = () => {
   state.gteCalls = [];
   state.rangeCalls = [];
   state.writes = [];
-  state.failInsertInto = null;
+  state.rpcCalls = [];
 };
 
 // The real PostgREST default: a SELECT returns at most this many rows, without saying so.
@@ -45,6 +45,11 @@ const tableData = (table: string): Record<string, unknown>[] => {
 
 vi.mock('../../db/supabase.js', () => ({
   supabase: {
+    rpc: (fn: string, args: Record<string, unknown>) => {
+      state.writes.push(`rpc:${fn}`);
+      state.rpcCalls.push({ fn, args });
+      return Promise.resolve({ data: null, error: null });
+    },
     from: (table: string) => {
       let filtered = [...tableData(table)];
       const orders: { col: string; ascending: boolean }[] = [];
@@ -64,6 +69,14 @@ vi.mock('../../db/supabase.js', () => ({
           filtered = filtered.filter((r) => (r[col] as string) >= val);
           return builder;
         },
+        lt: (col: string, val: number) => {
+          filtered = filtered.filter((r) => (r[col] as number) < val);
+          return builder;
+        },
+        is: (col: string, val: unknown) => {
+          filtered = filtered.filter((r) => (r[col] ?? null) === val);
+          return builder;
+        },
         order: (col: string, opts?: { ascending?: boolean }) => {
           orders.push({ col, ascending: opts?.ascending ?? true });
           return builder;
@@ -78,7 +91,6 @@ vi.mock('../../db/supabase.js', () => ({
         },
         insert: (rows: Record<string, unknown>[]) => {
           state.writes.push(`${table}:insert`);
-          if (state.failInsertInto === table) return Promise.resolve({ data: null, error: { message: 'insert failed' } });
           state.inserts.push({ table, rows });
           tableData(table).push(...rows);
           return Promise.resolve({ data: rows, error: null });
@@ -115,9 +127,21 @@ vi.mock('../../db/supabase.js', () => ({
   },
 }));
 
-const { reconcileVenmoSettlements, reconcileVenmoSettlementsAfterSync, loadUnsettledSplits } = await import(
-  '../venmo-settlement-reconciliation.js'
-);
+const {
+  getSettlementSuggestions,
+  healVenmoSettlementsAfterSync,
+  linkVenmoSettlement,
+  loadRepaymentsForTransaction,
+  loadUnreviewedVenmoPayments,
+  loadUnsettledSplits,
+  recordCashSettlement,
+  removeCashSettlement,
+  setVenmoPaymentDismissed,
+  unlinkVenmoSettlement,
+  CashSettlementNotFoundError,
+  VenmoSettlementValidationError,
+  VenmoTransactionNotFoundError,
+} = await import('../venmo-settlement-reconciliation.js');
 
 describe('venmo-settlement-reconciliation', () => {
   beforeEach(resetState);
@@ -135,285 +159,304 @@ describe('venmo-settlement-reconciliation', () => {
       {
         id: 'dinner-txn',
         account_id: 'bank-acct',
-        amount: 50,
+        amount: 75,
         date: DINNER_DATE,
+        merchant_name: 'Kent Ale House',
+        merchant_display_name: null,
         transaction_type: 'expense',
-        type_manually_set: false,
         is_venmo_settlement: false,
+        venmo_settlement_dismissed: false,
       },
       {
         id: 'venmo-deposit',
         account_id: 'venmo-acct',
-        amount: -25,
+        amount: -26,
         date: DEPOSIT_DATE,
-        transaction_type: 'transfer',
-        type_manually_set: false,
+        merchant_name: 'Thomas Hodge "kent ale house"',
+        original_description: 'Thomas Hodge "kent ale house"',
+        plaid_category: { primary: 'TRANSFER_IN' },
+        transaction_type: 'return',
         is_venmo_settlement: false,
+        venmo_settlement_dismissed: false,
       },
     ];
     state.splits = [
-      { id: 'split-mine', parent_transaction_id: 'dinner-txn', amount: 25, is_my_share: true },
-      { id: 'split-theirs', parent_transaction_id: 'dinner-txn', amount: 25, is_my_share: false },
+      { id: 'split-mine', parent_transaction_id: 'dinner-txn', amount: 25, description: 'Your portion', is_my_share: true },
+      { id: 'split-thomas', parent_transaction_id: 'dinner-txn', amount: 25, description: 'Thomas H', is_my_share: false },
+      { id: 'split-other', parent_transaction_id: 'dinner-txn', amount: 25, description: 'Other', is_my_share: false },
     ];
   };
 
-  it('loadUnsettledSplits returns only the others-owe-me split, not my own share', async () => {
-    seedBasicScenario();
-    const unsettled = await loadUnsettledSplits();
-    expect(unsettled).toEqual([
-      { splitId: 'split-theirs', transactionId: 'dinner-txn', date: DINNER_DATE, remainingAmount: 25 },
-    ]);
-  });
-
-  it('loadUnsettledSplits excludes a split already fully covered by a settlement', async () => {
-    seedBasicScenario();
-    state.settlements = [{ id: 's1', split_id: 'split-theirs', venmo_transaction_id: 'venmo-deposit', amount: 25 }];
-    expect(await loadUnsettledSplits()).toEqual([]);
-  });
-
-  it('loadUnsettledSplits leaves out splits older than the lookback window, and lists the rest newest first', async () => {
-    state.transactions = [
-      { id: 'ancient', account_id: 'bank-acct', amount: 40, date: daysAgo(400) },
-      { id: 'older', account_id: 'bank-acct', amount: 40, date: daysAgo(30) },
-      { id: 'newer', account_id: 'bank-acct', amount: 40, date: daysAgo(2) },
-    ];
-    // Inserted oldest-first, so a loader that does not sort returns them in the wrong order.
-    state.splits = [
-      { id: 'split-ancient', parent_transaction_id: 'ancient', amount: 20, is_my_share: false },
-      { id: 'split-older', parent_transaction_id: 'older', amount: 20, is_my_share: false },
-      { id: 'split-newer', parent_transaction_id: 'newer', amount: 20, is_my_share: false },
-    ];
-
-    const unsettled = await loadUnsettledSplits();
-
-    expect(unsettled.map((s) => s.splitId)).toEqual(['split-newer', 'split-older']);
-    // null still reaches all the way back, for a deliberate full-history dry run.
-    expect((await loadUnsettledSplits(null)).map((s) => s.splitId)).toEqual(['split-newer', 'split-older', 'split-ancient']);
-  });
-
-  it('matches and applies: inserts a settlement row and retypes the Venmo transaction', async () => {
-    seedBasicScenario();
-    const results = await reconcileVenmoSettlements({ apply: true });
-
-    expect(results).toEqual([{ venmoTransactionId: 'venmo-deposit', splitIds: ['split-theirs'], totalAmount: 25 }]);
-    expect(state.settlements).toEqual([
-      expect.objectContaining({ split_id: 'split-theirs', venmo_transaction_id: 'venmo-deposit', amount: 25 }),
-    ]);
-    const venmoTxn = state.transactions.find((t) => t.id === 'venmo-deposit');
-    expect(venmoTxn).toMatchObject({ transaction_type: 'transfer', is_venmo_settlement: true });
-  });
-
-  it('dry run (apply: false) reports the match without writing anything', async () => {
-    seedBasicScenario();
-    const results = await reconcileVenmoSettlements({ apply: false });
-
-    expect(results).toEqual([{ venmoTransactionId: 'venmo-deposit', splitIds: ['split-theirs'], totalAmount: 25 }]);
-    expect(state.settlements).toEqual([]);
-    expect(state.transactions.find((t) => t.id === 'venmo-deposit')).toMatchObject({ is_venmo_settlement: false });
-  });
-
-  it('is idempotent: re-running after applying finds nothing left to match', async () => {
-    seedBasicScenario();
-    await reconcileVenmoSettlements({ apply: true });
-    const second = await reconcileVenmoSettlements({ apply: true });
-    expect(second).toEqual([]);
-  });
-
-  it('never touches a Venmo transaction whose type was manually set', async () => {
-    seedBasicScenario();
-    state.transactions.find((t) => t.id === 'venmo-deposit')!.type_manually_set = true;
-    const results = await reconcileVenmoSettlements({ apply: true });
-    expect(results).toEqual([]);
-    expect(state.settlements).toEqual([]);
-  });
-
-  it('ignores transactions on non-Venmo accounts entirely', async () => {
-    seedBasicScenario();
-    // Same shape as the real Venmo deposit, but sitting on the bank account instead.
-    state.transactions.push({
-      id: 'bank-deposit',
-      account_id: 'bank-acct',
-      amount: -25,
-      date: DEPOSIT_DATE,
-      transaction_type: 'return',
-      type_manually_set: false,
-      is_venmo_settlement: false,
-    });
-    const results = await reconcileVenmoSettlements({ apply: true });
-    expect(results).toEqual([{ venmoTransactionId: 'venmo-deposit', splitIds: ['split-theirs'], totalAmount: 25 }]);
-  });
-
-  describe('if a match is interrupted between its two writes', () => {
-    it('flips the payment before inserting the settlement rows', async () => {
+  describe('loadUnsettledSplits', () => {
+    it('returns only the others-owe-me splits, with their labels', async () => {
       seedBasicScenario();
-      await reconcileVenmoSettlements({ apply: true });
-      expect(state.writes).toEqual(['transactions:update', 'transaction_split_settlements:insert']);
-    });
-
-    it('leaves only an inert transfer, which the next pass heals and rematches', async () => {
-      seedBasicScenario();
-      // As sync would store a Venmo deposit before it is matched.
-      Object.assign(state.transactions.find((t) => t.id === 'venmo-deposit')!, {
-        transaction_type: 'return',
-        merchant_name: 'Venmo',
-        original_description: null,
-        plaid_category: null,
-      });
-      state.failInsertInto = 'transaction_split_settlements';
-
-      await expect(reconcileVenmoSettlements({ apply: true })).rejects.toMatchObject({ message: 'insert failed' });
-      // The payment was already flipped out of the totals when the rows failed: it counts nowhere
-      // and the split still counts in full, so nothing is counted twice.
-      expect(state.settlements).toEqual([]);
-      expect(state.transactions.find((t) => t.id === 'venmo-deposit')).toMatchObject({
-        transaction_type: 'transfer',
-        is_venmo_settlement: true,
-      });
-
-      state.failInsertInto = null;
-      await reconcileVenmoSettlements({ apply: true });
-      expect(state.settlements).toEqual([
-        expect.objectContaining({ split_id: 'split-theirs', venmo_transaction_id: 'venmo-deposit', amount: 25 }),
+      expect(await loadUnsettledSplits()).toEqual([
+        { splitId: 'split-other', transactionId: 'dinner-txn', splitDescription: 'Other', date: DINNER_DATE, remainingAmount: 25 },
+        { splitId: 'split-thomas', transactionId: 'dinner-txn', splitDescription: 'Thomas H', date: DINNER_DATE, remainingAmount: 25 },
       ]);
-      expect(state.transactions.find((t) => t.id === 'venmo-deposit')).toMatchObject({ is_venmo_settlement: true });
     });
-  });
 
-  describe('healing a settlement whose split links were removed', () => {
-    // The deposit was matched (flagged, typed transfer) but its settlement rows cascaded away when
-    // the split was deleted or recreated under a new id.
-    const orphanTheDeposit = () => {
-      Object.assign(state.transactions.find((t) => t.id === 'venmo-deposit')!, {
-        is_venmo_settlement: true,
-        transaction_type: 'transfer',
-        category_id: null,
-        needs_review: false,
-        merchant_name: 'Venmo',
-        original_description: null,
-        plaid_category: null,
-      });
-    };
-
-    it('resets an orphaned payment and rematches it in the same pass', async () => {
+    it('counts cash and Venmo repayments alike toward what is settled', async () => {
       seedBasicScenario();
-      orphanTheDeposit();
-      // The split was recreated (pending reconciliation copies splits under new ids).
-      state.splits = state.splits.map((s) => (s.id === 'split-theirs' ? { ...s, id: 'split-theirs-new' } : s));
-
-      const results = await reconcileVenmoSettlements({ apply: true });
-
-      expect(results).toEqual([{ venmoTransactionId: 'venmo-deposit', splitIds: ['split-theirs-new'], totalAmount: 25 }]);
-      expect(state.settlements).toEqual([
-        expect.objectContaining({ split_id: 'split-theirs-new', venmo_transaction_id: 'venmo-deposit', amount: 25 }),
+      state.settlements = [
+        { id: 's1', split_id: 'split-thomas', venmo_transaction_id: null, amount: 20 },
+        { id: 's2', split_id: 'split-other', venmo_transaction_id: 'venmo-deposit', amount: 25 },
+      ];
+      expect(await loadUnsettledSplits()).toEqual([
+        expect.objectContaining({ splitId: 'split-thomas', remainingAmount: 5 }),
       ]);
-      expect(state.transactions.find((t) => t.id === 'venmo-deposit')).toMatchObject({
-        transaction_type: 'transfer',
-        is_venmo_settlement: true,
-      });
     });
 
-    it('leaves an orphan with nothing left to match as a normal, rematchable payment', async () => {
-      seedBasicScenario();
-      orphanTheDeposit();
-      // "Remove All Splits": the split is gone for good.
-      state.splits = [];
+    it('leaves out splits older than the lookback window, and lists the rest newest first', async () => {
+      state.transactions = [
+        { id: 'ancient', account_id: 'bank-acct', amount: 40, date: daysAgo(400) },
+        { id: 'older', account_id: 'bank-acct', amount: 40, date: daysAgo(30) },
+        { id: 'newer', account_id: 'bank-acct', amount: 40, date: daysAgo(2) },
+      ];
+      // Inserted oldest-first, so a loader that does not sort returns them in the wrong order.
+      state.splits = [
+        { id: 'split-ancient', parent_transaction_id: 'ancient', amount: 20, is_my_share: false },
+        { id: 'split-older', parent_transaction_id: 'older', amount: 20, is_my_share: false },
+        { id: 'split-newer', parent_transaction_id: 'newer', amount: 20, is_my_share: false },
+      ];
 
-      const results = await reconcileVenmoSettlements({ apply: true });
-
-      expect(results).toEqual([]);
-      expect(state.transactions.find((t) => t.id === 'venmo-deposit')).toMatchObject({
-        transaction_type: 'return',
-        is_venmo_settlement: false,
-        needs_review: true,
-      });
-    });
-
-    it('does not touch a settlement that still has its rows', async () => {
-      seedBasicScenario();
-      orphanTheDeposit();
-      state.settlements = [{ id: 's1', split_id: 'split-theirs', venmo_transaction_id: 'venmo-deposit', amount: 25 }];
-
-      await reconcileVenmoSettlements({ apply: true });
-
-      expect(state.updates).toEqual([]);
-      expect(state.transactions.find((t) => t.id === 'venmo-deposit')).toMatchObject({ is_venmo_settlement: true });
-    });
-
-    it('writes nothing on a dry run', async () => {
-      seedBasicScenario();
-      orphanTheDeposit();
-      state.splits = [];
-
-      await reconcileVenmoSettlements({ apply: false });
-
-      expect(state.updates).toEqual([]);
-    });
-  });
-
-  describe('reading candidates past the 1000-row page cap', () => {
-    it('filters Venmo transactions by date in the query itself', async () => {
-      seedBasicScenario();
-      const sinceDate = daysAgo(30);
-      await reconcileVenmoSettlements({ apply: false, sinceDate });
-      expect(state.gteCalls).toContainEqual({ table: 'transactions', col: 'date', val: sinceDate });
-    });
-
-    it('the post-sync auto-apply stays within the default lookback even if handed a null', async () => {
-      seedBasicScenario();
-      // A JS caller (or an old call site) could still pass null; the auto-apply path must not
-      // treat that as "all history".
-      await reconcileVenmoSettlementsAfterSync({ sinceDate: null as unknown as string });
-
-      const daysBack = state.gteCalls
-        .filter((c) => c.table === 'transactions' && c.col === 'date')
-        .map((c) => Math.floor((Date.now() - Date.parse(c.val)) / (24 * 60 * 60 * 1000)));
-      // 90 days for Venmo transactions, plus the matcher's 21-day window for the splits' parents.
-      expect(daysBack.sort((a, b) => a - b)).toEqual([90, 111]);
-    });
-
-    it('applies no date filter when sinceDate is null', async () => {
-      seedBasicScenario();
-      await reconcileVenmoSettlements({ apply: false, sinceDate: null });
-      expect(state.gteCalls).toEqual([]);
-    });
-
-    it('still finds a matching Venmo deposit that sits beyond the first page', async () => {
-      seedBasicScenario();
-      // 1,050 newer, unrelated Venmo payments push the real deposit (the oldest) onto page two.
-      const deposit = state.transactions.find((t) => t.id === 'venmo-deposit')!;
-      state.transactions = state.transactions.filter((t) => t !== deposit);
-      for (let i = 0; i < 1050; i++) {
-        state.transactions.push({
-          id: `noise-${String(i).padStart(4, '0')}`,
-          account_id: 'venmo-acct',
-          amount: 7.77,
-          date: daysAgo(1),
-          transaction_type: 'expense',
-          type_manually_set: false,
-          is_venmo_settlement: false,
-        });
-      }
-      state.transactions.push(deposit);
-
-      const results = await reconcileVenmoSettlements({ apply: false });
-
-      expect(results).toEqual([{ venmoTransactionId: 'venmo-deposit', splitIds: ['split-theirs'], totalAmount: 25 }]);
-      expect(state.rangeCalls.filter((c) => c.table === 'transactions').map((c) => c.from)).toEqual([0, 1000]);
+      expect((await loadUnsettledSplits()).map((s) => s.splitId)).toEqual(['split-newer', 'split-older']);
+      expect((await loadUnsettledSplits(null)).map((s) => s.splitId)).toEqual(['split-newer', 'split-older', 'split-ancient']);
     });
 
     it('loads every unsettled split, not just the first 1000', async () => {
-      state.transactions = [{ id: 'party', account_id: 'bank-acct', amount: 2100, date: daysAgo(5) }];
-      state.splits = Array.from({ length: 1050 }, (_, i) => ({
+      state.transactions = [{ id: 'big-dinner', account_id: 'bank-acct', amount: 99999, date: DINNER_DATE }];
+      state.splits = Array.from({ length: 1001 }, (_, i) => ({
         id: `split-${String(i).padStart(4, '0')}`,
-        parent_transaction_id: 'party',
-        amount: 2,
+        parent_transaction_id: 'big-dinner',
+        amount: 1,
         is_my_share: false,
       }));
-
-      const unsettled = await loadUnsettledSplits();
-
-      expect(unsettled).toHaveLength(1050);
-      expect(state.rangeCalls.filter((c) => c.table === 'transaction_splits').map((c) => c.from)).toEqual([0, 1000]);
+      expect(await loadUnsettledSplits()).toHaveLength(1001);
     });
+  });
+
+  describe('after a sync', () => {
+    it('never links anything on its own', async () => {
+      seedBasicScenario();
+      // A payment that owes exactly a split's amount: the old matcher would have linked it.
+      state.transactions[1].amount = -25;
+      await healVenmoSettlementsAfterSync();
+      expect(state.rpcCalls).toEqual([]);
+      expect(state.inserts).toEqual([]);
+      expect(state.transactions[1]).toMatchObject({ transaction_type: 'return', is_venmo_settlement: false });
+    });
+
+    it('resets a linked payment whose settlement rows were deleted with its split', async () => {
+      seedBasicScenario();
+      Object.assign(state.transactions[1], { transaction_type: 'transfer', is_venmo_settlement: true });
+      await healVenmoSettlementsAfterSync();
+      expect(state.transactions[1]).toMatchObject({ transaction_type: 'return', is_venmo_settlement: false, needs_review: true });
+    });
+
+    it('does not touch a linked payment that still has its rows', async () => {
+      seedBasicScenario();
+      Object.assign(state.transactions[1], { transaction_type: 'transfer', is_venmo_settlement: true });
+      state.settlements = [{ id: 's1', split_id: 'split-thomas', venmo_transaction_id: 'venmo-deposit', amount: 26 }];
+      await healVenmoSettlementsAfterSync();
+      expect(state.updates).toEqual([]);
+    });
+  });
+
+  describe('loadUnreviewedVenmoPayments', () => {
+    it('lists an incoming Venmo payment near an unsettled split, with its sender', async () => {
+      seedBasicScenario();
+      expect(await loadUnreviewedVenmoPayments()).toEqual([
+        { id: 'venmo-deposit', date: DEPOSIT_DATE, amount: -26, merchantName: 'Thomas Hodge "kent ale house"', sender: 'Thomas Hodge' },
+      ]);
+    });
+
+    it('leaves out linked, dismissed, outgoing, transfer and non-Venmo payments', async () => {
+      seedBasicScenario();
+      const base = { account_id: 'venmo-acct', date: DEPOSIT_DATE, merchant_name: 'X', is_venmo_settlement: false, venmo_settlement_dismissed: false, transaction_type: 'return' };
+      state.transactions.push(
+        { ...base, id: 'linked', amount: -10, is_venmo_settlement: true, transaction_type: 'transfer' },
+        { ...base, id: 'dismissed', amount: -10, venmo_settlement_dismissed: true },
+        { ...base, id: 'sent', amount: 10, transaction_type: 'expense' },
+        { ...base, id: 'top-up', amount: -100, transaction_type: 'transfer' },
+        { ...base, id: 'bank', amount: -10, account_id: 'bank-acct' },
+      );
+      expect((await loadUnreviewedVenmoPayments()).map((p) => p.id)).toEqual(['venmo-deposit']);
+    });
+
+    it('includes a Zelle into a bank account, which Plaid only tags TRANSFER_IN', async () => {
+      seedBasicScenario();
+      state.transactions.push({
+        id: 'zelle',
+        account_id: 'bank-acct',
+        amount: -30,
+        date: DEPOSIT_DATE,
+        merchant_name: 'MARISSA PARAGANO',
+        plaid_category: { primary: 'TRANSFER_IN' },
+        transaction_type: 'return',
+        is_venmo_settlement: false,
+        venmo_settlement_dismissed: false,
+      });
+      expect((await loadUnreviewedVenmoPayments()).map((p) => p.id).sort()).toEqual(['venmo-deposit', 'zelle']);
+    });
+
+    it('leaves out a payment with no unsettled split within the window', async () => {
+      seedBasicScenario();
+      state.transactions[1].date = daysAgo(60);
+      expect(await loadUnreviewedVenmoPayments()).toEqual([]);
+    });
+  });
+
+  describe('getSettlementSuggestions', () => {
+    it('ranks the split labelled with the sender first and reports the user share', async () => {
+      seedBasicScenario();
+      const suggestions = await getSettlementSuggestions('venmo-deposit');
+      expect(suggestions.map((s) => s.splitId)).toEqual(['split-thomas', 'split-other']);
+      expect(suggestions[0]).toMatchObject({ purchaseDescription: 'Kent Ale House', namesSender: true, myShareAmount: 25 });
+    });
+
+    it('refuses a payment that is already linked', async () => {
+      seedBasicScenario();
+      state.transactions[1].is_venmo_settlement = true;
+      await expect(getSettlementSuggestions('venmo-deposit')).rejects.toBeInstanceOf(VenmoSettlementValidationError);
+    });
+  });
+
+  describe('linkVenmoSettlement', () => {
+    it('records the planned rows in one database call, resizing the split to what was paid', async () => {
+      seedBasicScenario();
+      const plan = await linkVenmoSettlement('venmo-deposit', [{ splitId: 'split-thomas', amount: 26 }]);
+      expect(state.rpcCalls).toEqual([
+        {
+          fn: 'record_split_settlement',
+          args: {
+            p_venmo_transaction_id: 'venmo-deposit',
+            p_settlements: [{ split_id: 'split-thomas', amount: 26, amount_adjustment: 1, my_share_split_id: 'split-mine' }],
+          },
+        },
+      ]);
+      expect(plan.splitChanges).toEqual([
+        { splitId: 'split-thomas', parentTransactionId: 'dinner-txn', from: 25, to: 26 },
+        { splitId: 'split-mine', parentTransactionId: 'dinner-txn', from: 25, to: 24 },
+      ]);
+      // The function does the writes; nothing else touches the tables directly.
+      expect(state.writes).toEqual(['rpc:record_split_settlement']);
+    });
+
+    it('uses what earlier repayments covered when working out the difference', async () => {
+      seedBasicScenario();
+      state.settlements = [{ id: 'cash', split_id: 'split-thomas', venmo_transaction_id: null, amount: 20 }];
+      await linkVenmoSettlement('venmo-deposit', [{ splitId: 'split-thomas', amount: 26 }]);
+      // 5 was still owed and 26 came in, so Thomas's share grows by 21.
+      expect(state.rpcCalls[0].args.p_settlements).toEqual([
+        { split_id: 'split-thomas', amount: 26, amount_adjustment: 21, my_share_split_id: 'split-mine' },
+      ]);
+    });
+
+    it('refuses a payment that is already linked, before writing anything', async () => {
+      seedBasicScenario();
+      state.transactions[1].is_venmo_settlement = true;
+      await expect(linkVenmoSettlement('venmo-deposit', [{ splitId: 'split-thomas', amount: 26 }])).rejects.toBeInstanceOf(
+        VenmoSettlementValidationError,
+      );
+      expect(state.rpcCalls).toEqual([]);
+    });
+
+    it('refuses a split that does not exist', async () => {
+      seedBasicScenario();
+      await expect(linkVenmoSettlement('venmo-deposit', [{ splitId: 'nope', amount: 26 }])).rejects.toBeInstanceOf(
+        VenmoSettlementValidationError,
+      );
+    });
+
+    it('answers a missing payment with not found', async () => {
+      seedBasicScenario();
+      await expect(linkVenmoSettlement('missing', [{ splitId: 'split-thomas', amount: 26 }])).rejects.toBeInstanceOf(
+        VenmoTransactionNotFoundError,
+      );
+    });
+  });
+
+  describe('cash repayments', () => {
+    it('records cash with no Venmo transaction, leaving the split open when they still owe the rest', async () => {
+      seedBasicScenario();
+      await recordCashSettlement({ splitId: 'split-thomas', amount: 20, stillOwesRest: true });
+      expect(state.rpcCalls).toEqual([
+        {
+          fn: 'record_split_settlement',
+          args: {
+            p_venmo_transaction_id: null,
+            p_settlements: [{ split_id: 'split-thomas', amount: 20, amount_adjustment: 0, my_share_split_id: null }],
+          },
+        },
+      ]);
+    });
+
+    it('removes a cash repayment through its database function', async () => {
+      seedBasicScenario();
+      state.settlements = [{ id: 'cash', split_id: 'split-thomas', venmo_transaction_id: null, amount: 20 }];
+      await removeCashSettlement('cash');
+      expect(state.rpcCalls).toEqual([{ fn: 'remove_cash_settlement', args: { p_settlement_id: 'cash' } }]);
+    });
+
+    it('will not remove a Venmo link as if it were cash', async () => {
+      seedBasicScenario();
+      state.settlements = [{ id: 'venmo', split_id: 'split-thomas', venmo_transaction_id: 'venmo-deposit', amount: 25 }];
+      await expect(removeCashSettlement('venmo')).rejects.toBeInstanceOf(CashSettlementNotFoundError);
+      expect(state.rpcCalls).toEqual([]);
+    });
+  });
+
+  describe('unlinkVenmoSettlement', () => {
+    it('reverses the link in one database call, giving the payment its own type back', async () => {
+      seedBasicScenario();
+      Object.assign(state.transactions[1], { transaction_type: 'transfer', is_venmo_settlement: true });
+      await unlinkVenmoSettlement('venmo-deposit');
+      // isVenmo: TRANSFER_IN on a Venmo payment falls through to the amount sign: money in is a return.
+      expect(state.rpcCalls).toEqual([
+        { fn: 'unlink_venmo_settlement', args: { p_venmo_transaction_id: 'venmo-deposit', p_reverted_type: 'return' } },
+      ]);
+    });
+
+    it('puts back the type the payment had before it was linked', async () => {
+      seedBasicScenario();
+      Object.assign(state.transactions[1], { transaction_type: 'transfer', is_venmo_settlement: true, pre_settlement_type: 'income' });
+      await unlinkVenmoSettlement('venmo-deposit');
+      expect(state.rpcCalls[0].args.p_reverted_type).toBe('income');
+    });
+
+    it('refuses a payment that is not linked', async () => {
+      seedBasicScenario();
+      await expect(unlinkVenmoSettlement('venmo-deposit')).rejects.toBeInstanceOf(VenmoSettlementValidationError);
+      expect(state.rpcCalls).toEqual([]);
+    });
+  });
+
+  describe('setVenmoPaymentDismissed', () => {
+    it('marks and unmarks a payment as not a repayment', async () => {
+      seedBasicScenario();
+      await setVenmoPaymentDismissed('venmo-deposit', true);
+      expect(state.transactions[1].venmo_settlement_dismissed).toBe(true);
+      await setVenmoPaymentDismissed('venmo-deposit', false);
+      expect(state.transactions[1].venmo_settlement_dismissed).toBe(false);
+    });
+
+    it('refuses to dismiss a linked payment', async () => {
+      seedBasicScenario();
+      state.transactions[1].is_venmo_settlement = true;
+      await expect(setVenmoPaymentDismissed('venmo-deposit', true)).rejects.toBeInstanceOf(VenmoSettlementValidationError);
+    });
+  });
+
+  it('loadRepaymentsForTransaction lists Venmo and cash repayments on a purchase', async () => {
+    seedBasicScenario();
+    state.settlements = [
+      { id: 's-venmo', split_id: 'split-thomas', venmo_transaction_id: 'venmo-deposit', amount: 26, created_at: '2026-11-20T00:00:00Z' },
+      { id: 's-cash', split_id: 'split-other', venmo_transaction_id: null, amount: 25, created_at: '2026-11-21T10:00:00Z' },
+    ];
+    expect(await loadRepaymentsForTransaction('dinner-txn')).toEqual([
+      { settlementId: 's-venmo', splitId: 'split-thomas', amount: 26, venmoTransactionId: 'venmo-deposit', description: 'Thomas Hodge "kent ale house"', date: DEPOSIT_DATE },
+      { settlementId: 's-cash', splitId: 'split-other', amount: 25, venmoTransactionId: null, description: null, date: '2026-11-21' },
+    ]);
   });
 });

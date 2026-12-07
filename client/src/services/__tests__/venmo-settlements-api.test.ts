@@ -29,11 +29,19 @@ describe('venmo settlements api', () => {
       }),
     );
 
-    await linkVenmoSettlement('venmo-1', ['split-1', 'split-2']);
+    await linkVenmoSettlement('venmo-1', [
+      { splitId: 'split-1', amount: 20 },
+      { splitId: 'split-2', amount: 4, stillOwesRest: true },
+    ]);
 
     expect(fetch).toHaveBeenCalledWith(
       expect.stringContaining('/venmo-settlements/venmo-1/link'),
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ splitIds: ['split-1', 'split-2'] }) }),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({
+          allocations: [
+            { splitId: 'split-1', amount: 20 },
+            { splitId: 'split-2', amount: 4, stillOwesRest: true },
+          ],
+        }) }),
     );
   });
 

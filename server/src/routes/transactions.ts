@@ -9,6 +9,7 @@ import type { TransactionType } from '../services/transaction-type.js';
 import { recurringUnmarkUpdate } from '../services/recurring-unmark.js';
 import { fetchAllRows } from '../utils/paginate.js';
 import { computeAddPersonSplit, AddSplitPersonError } from '../services/add-split-person.js';
+import { unlinkVenmoSettlement } from '../services/venmo-settlement-reconciliation.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 const router = Router();
@@ -348,9 +349,20 @@ router.patch('/:id', async (req, res) => {
     // Get the current transaction to know the merchant and current type
     const { data: transaction } = await supabase
       .from('transactions')
-      .select('merchant_name, merchant_display_name, transaction_type, category_id')
+      .select('merchant_name, merchant_display_name, transaction_type, category_id, is_venmo_settlement')
       .eq('id', id)
       .single();
+
+    // A linked Venmo payment is a transfer because it repays a split. Retyping it while still
+    // linked would count the money twice (the split already leaves the others' share out), so
+    // unlink it first: that puts its splits back and lets the new type stand on its own.
+    if (
+      transaction?.is_venmo_settlement &&
+      updates.transaction_type &&
+      updates.transaction_type !== transaction.transaction_type
+    ) {
+      await unlinkVenmoSettlement(id);
+    }
 
     // If changing transaction_type to 'income' or 'investment' and no category_id provided,
     // auto-assign the corresponding category
@@ -416,10 +428,12 @@ router.patch('/:id', async (req, res) => {
         bulkUpdates.needs_review = false; // Clear review flag for all matching transactions
 
         if (Object.keys(bulkUpdates).length > 0) {
+          // Linked Venmo payments keep their settlement type and empty category; see above.
           await supabase
             .from('transactions')
             .update(bulkUpdates)
-            .eq('merchant_name', transaction.merchant_name);
+            .eq('merchant_name', transaction.merchant_name)
+            .eq('is_venmo_settlement', false);
         }
       }
     }

@@ -18,6 +18,7 @@ interface TransactionListProps {
   onSelectionChange?: (ids: Set<string>) => void;
   selectionMode?: boolean;
   pendingSettlementAmountsByTransactionId?: Map<string, number>;
+  onRepayments?: (transaction: Transaction) => void;
 }
 
 export const TransactionList = ({
@@ -31,6 +32,7 @@ export const TransactionList = ({
   onSelectionChange,
   selectionMode = false,
   pendingSettlementAmountsByTransactionId,
+  onRepayments,
 }: TransactionListProps) => {
   const handleSelectTransaction = useCallback((transactionId: string, selected: boolean) => {
     if (!onSelectionChange) return;
@@ -109,6 +111,7 @@ export const TransactionList = ({
           onSelect={handleSelectTransaction}
           selectionMode={selectionMode}
           pendingSettlementAmount={pendingSettlementAmountsByTransactionId?.get(transaction.id)}
+          onRepayments={onRepayments}
         />
       ))}
     </div>

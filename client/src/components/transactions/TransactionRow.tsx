@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { MoreHorizontal, Split, Tag, Edit2, AlertCircle, Clock, Trash2 } from 'lucide-react';
+import { MoreHorizontal, Split, Tag, Edit2, AlertCircle, Clock, Trash2, HandCoins } from 'lucide-react';
 import clsx from 'clsx';
 import type { Transaction } from '../../types';
 import { formatCurrency, formatDate, formatAccountLabel } from '../../utils/formatters';
@@ -16,11 +16,13 @@ interface TransactionRowProps {
   selectionMode?: boolean;
   /** Remaining amount still owed on this transaction's splits, if any is unsettled. */
   pendingSettlementAmount?: number;
+  /** Opens repayments: who repaid a split purchase, or what an incoming payment repays. */
+  onRepayments?: (transaction: Transaction) => void;
 }
 
 export const TransactionRow = ({
   transaction, onEdit, onSplit, onDelete, isSelected = false, onSelect, selectionMode = false,
-  pendingSettlementAmount,
+  pendingSettlementAmount, onRepayments,
 }: TransactionRowProps) => {
   const [showMenu, setShowMenu] = useState(false);
   const [openUpward, setOpenUpward] = useState(false);
@@ -60,6 +62,13 @@ export const TransactionRow = ({
     setShowMenu(false);
     onDelete(transaction);
   }, [onDelete, transaction]);
+
+  // A split purchase has repayments; money coming in may be one.
+  const hasRepayments = Boolean(onRepayments) && (transaction.is_split || transaction.amount < 0);
+  const handleRepayments = useCallback(() => {
+    setShowMenu(false);
+    onRepayments?.(transaction);
+  }, [onRepayments, transaction]);
 
   const handleCheckboxChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     e.stopPropagation();
@@ -230,6 +239,15 @@ export const TransactionRow = ({
                   <Tag className="h-4 w-4" />
                   Add Tag
                 </button>
+                {hasRepayments && (
+                  <button
+                    onClick={handleRepayments}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-200 hover:bg-midnight-600 transition-colors"
+                  >
+                    <HandCoins className="h-4 w-4" />
+                    Repayments
+                  </button>
+                )}
                 <button
                   onClick={handleDelete}
                   className="w-full flex items-center gap-2 px-3 py-2 text-sm text-rose-400 hover:bg-midnight-600 transition-colors"
@@ -354,6 +372,15 @@ export const TransactionRow = ({
           >
             <Split className="h-4 w-4" />
           </button>
+          {hasRepayments && (
+            <button
+              onClick={handleRepayments}
+              className="p-2.5 text-slate-400 hover:text-slate-200 active:bg-midnight-600 rounded-lg transition-colors touch-target"
+              aria-label="Repayments"
+            >
+              <HandCoins className="h-4 w-4" />
+            </button>
+          )}
           <button
             onClick={handleDelete}
             className="p-2.5 text-slate-400 hover:text-rose-400 active:bg-midnight-600 rounded-lg transition-colors touch-target"

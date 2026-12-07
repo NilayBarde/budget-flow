@@ -10,6 +10,7 @@ A personal budget tracking app that connects to your bank accounts via Plaid, au
 - **Auto-Categorization**: Transactions are categorized from merchant names, and your category and transaction type corrections are learned for next time.
 - **Transaction Types**: Expenses, income, transfers, investments and returns are detected automatically so transfers and card payments do not inflate spending.
 - **Transaction Splitting**: Split transactions (for example group dinners) with custom amounts. Only your share counts toward spending.
+- **Repayments**: Link the Venmo or Zelle payments people send you to the split they repay, or record cash, from **Repayments to review** on the Dashboard or a transaction's **Repayments** menu. Nothing links automatically. Whatever someone pays becomes their share and yours absorbs the difference, so uneven splits correct themselves, and an unlinked payment never counts twice. Requires migration `032`.
 - **Budget Guardrails**: Monthly spending limits per category on the **Plan** page, with progress and variance widgets on the Dashboard.
 - **Net Worth Goal**: Track net worth against a target.
 - **Investments**: Portfolio summary and allocation for investment accounts, with the option to exclude accounts.

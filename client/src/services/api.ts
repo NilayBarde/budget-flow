@@ -13,6 +13,11 @@ import type {
   PlaidLinkToken,
   TransactionSplit,
   PendingVenmoSettlement,
+  RepaymentAllocation,
+  RepaymentPlan,
+  RepaymentSuggestion,
+  SplitRepayment,
+  UnreviewedRepayment,
   InvestmentSummary,
   InsightsData,
   SyncHealth,
@@ -287,14 +292,46 @@ export const addSplitPerson = (transactionId: string, name: string, amount: numb
 // Venmo settlements
 export const getPendingVenmoSettlements = () => fetchApi<PendingVenmoSettlement[]>('/venmo-settlements/pending');
 
-export const linkVenmoSettlement = (venmoTransactionId: string, splitIds: string[]) =>
-  fetchApi<void>(`/venmo-settlements/${venmoTransactionId}/link`, {
+export const getUnreviewedRepayments = () => fetchApi<UnreviewedRepayment[]>('/venmo-settlements/unreviewed');
+
+export const getRepaymentSuggestions = (paymentId: string) =>
+  fetchApi<RepaymentSuggestion[]>(`/venmo-settlements/${paymentId}/suggestions`);
+
+export const previewRepaymentLink = (paymentId: string, allocations: RepaymentAllocation[]) =>
+  fetchApi<RepaymentPlan>(`/venmo-settlements/${paymentId}/preview`, {
     method: 'POST',
-    body: JSON.stringify({ splitIds }),
+    body: JSON.stringify({ allocations }),
   });
 
-export const unlinkVenmoSettlement = (venmoTransactionId: string) =>
-  fetchApi<void>(`/venmo-settlements/${venmoTransactionId}`, { method: 'DELETE' });
+export const linkVenmoSettlement = (paymentId: string, allocations: RepaymentAllocation[]) =>
+  fetchApi<RepaymentPlan>(`/venmo-settlements/${paymentId}/link`, {
+    method: 'POST',
+    body: JSON.stringify({ allocations }),
+  });
+
+export const unlinkVenmoSettlement = (paymentId: string) =>
+  fetchApi<void>(`/venmo-settlements/${paymentId}`, { method: 'DELETE' });
+
+export const dismissRepayment = (paymentId: string) =>
+  fetchApi<void>(`/venmo-settlements/${paymentId}/dismiss`, { method: 'POST' });
+
+export const getRepaymentsForTransaction = (transactionId: string) =>
+  fetchApi<SplitRepayment[]>(`/venmo-settlements/transactions/${transactionId}/repayments`);
+
+export const previewCashRepayment = (allocation: RepaymentAllocation) =>
+  fetchApi<RepaymentPlan>('/venmo-settlements/cash/preview', {
+    method: 'POST',
+    body: JSON.stringify({ allocations: [allocation] }),
+  });
+
+export const recordCashRepayment = (allocation: RepaymentAllocation) =>
+  fetchApi<RepaymentPlan>('/venmo-settlements/cash', {
+    method: 'POST',
+    body: JSON.stringify({ allocations: [allocation] }),
+  });
+
+export const removeCashRepayment = (settlementId: string) =>
+  fetchApi<void>(`/venmo-settlements/cash/${settlementId}`, { method: 'DELETE' });
 
 // Categories
 export const getCategories = () => fetchApi<Category[]>('/categories');

@@ -3,33 +3,33 @@ import { fetchAllRows } from '../utils/paginate.js';
 import { detectTransactionType, isVenmoAccount } from './transaction-type.js';
 import type { PlaidPFC } from './categorizer.js';
 import {
-  DEFAULT_WINDOW_DAYS,
-  findSettlementMatches,
-  type SplitCandidate,
-  type VenmoTransactionCandidate,
-} from './venmo-settlement-matching.js';
+  AMOUNT_TOLERANCE,
+  SUGGESTION_WINDOW_DAYS,
+  VenmoSettlementValidationError,
+  parseVenmoSender,
+  planSettlementLink,
+  rankSettlementSuggestions,
+  type LinkAllocation,
+  type PlanSplit,
+  type SettlementPlan,
+} from './venmo-settlement-plan.js';
+
+// Split repayments are recorded by hand only. A wrong automatic link silently moves money out of
+// the totals, and the same friends often send several payments days apart for different things,
+// so nothing here ever links on its own: it lists what needs review, suggests, and applies exactly
+// what the user chose. See venmo-settlement-plan.ts for how a link resizes splits.
+
+export { VenmoSettlementValidationError };
 
 export interface UnsettledSplit {
   splitId: string;
   transactionId: string;
+  /** The split's own label ("Matt V", "Other"). */
+  splitDescription: string | null;
   date: string;
   remainingAmount: number;
 }
 
-export interface ReconcileVenmoOptions {
-  /** Only consider Venmo transactions on or after this date. Default: last 90 days. */
-  sinceDate?: string | null;
-  /** false reports what would change without writing. */
-  apply?: boolean;
-}
-
-export interface VenmoSettlementResult {
-  venmoTransactionId: string;
-  splitIds: string[];
-  totalAmount: number;
-}
-
-const AMOUNT_TOLERANCE = 0.01;
 const DEFAULT_LOOKBACK_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Keeps the generated `.in(...)` query URL bounded, same as merchant-mappings' ID_BATCH_SIZE.
@@ -57,24 +57,27 @@ export class VenmoTransactionNotFoundError extends Error {
   }
 }
 
-/** A link or unlink request that cannot be applied as asked. The route maps this to 400. */
-export class VenmoSettlementValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'VenmoSettlementValidationError';
+/** The cash repayment does not exist. The route maps this to 404. */
+export class CashSettlementNotFoundError extends Error {
+  constructor() {
+    super('Cash repayment not found');
+    this.name = 'CashSettlementNotFoundError';
   }
 }
 
 interface VenmoTransactionRow {
   id: string;
   amount: number;
+  date: string;
   is_venmo_settlement: boolean | null;
   merchant_name: string | null;
   original_description: string | null;
   plaid_category: PlaidPFC | null;
+  pre_settlement_type: string | null;
 }
 
-const VENMO_TRANSACTION_COLUMNS = 'id, amount, is_venmo_settlement, merchant_name, original_description, plaid_category';
+const VENMO_TRANSACTION_COLUMNS =
+  'id, amount, date, is_venmo_settlement, merchant_name, original_description, plaid_category, pre_settlement_type';
 
 const loadVenmoTransaction = async (venmoTransactionId: string): Promise<VenmoTransactionRow> => {
   const { data, error } = await supabase.from('transactions').select(VENMO_TRANSACTION_COLUMNS).eq('id', venmoTransactionId);
@@ -85,57 +88,33 @@ const loadVenmoTransaction = async (venmoTransactionId: string): Promise<VenmoTr
 };
 
 /**
- * Undo a settlement's type flip: re-detect the type as if the match never happened and clear the
- * flag. The match cleared the category and what it was before is not recorded, so the row is
- * flagged for review instead of silently staying uncategorized. Shared by unlink and the orphan
- * heal pass so both reset a payment the same way.
+ * The type a payment goes back to when it settles nothing: the type it had before it was linked.
+ * A link made before that was recorded falls back to re-detection with isVenmo: true, since those
+ * were all Venmo payments; without it, Plaid's TRANSFER_IN PFC would make the reverted payment a
+ * `transfer` again instead of falling through to amount sign.
  */
-const revertSettlementType = async (txn: VenmoTransactionRow): Promise<void> => {
-  // isVenmo: true — a row only ever reaches here because it was flagged `is_venmo_settlement`,
-  // which only happens to a transaction inside a linked Venmo account. Without this, reverting
-  // would re-trigger the exact bug this fixes: Plaid's TRANSFER_IN/TRANSFER_OUT PFC would
-  // immediately reclassify it back to `transfer` instead of falling through to amount sign.
-  const revertedType = detectTransactionType(
-    txn.amount,
-    [txn.merchant_name ?? '', txn.original_description ?? ''],
-    txn.plaid_category,
-    undefined,
-    true,
-  );
-  const { error } = await supabase
-    .from('transactions')
-    .update({ transaction_type: revertedType, is_venmo_settlement: false, needs_review: true })
-    .eq('id', txn.id);
-  if (error) throw error;
-};
+const typeWithoutSettlement = (txn: VenmoTransactionRow) =>
+  (txn.pre_settlement_type as ReturnType<typeof detectTransactionType> | null) ??
+  detectTransactionType(txn.amount, [txn.merchant_name ?? '', txn.original_description ?? ''], txn.plaid_category, undefined, true);
 
 /**
- * Record a match: flip the payment to a settlement transfer, then insert one settlement row per
- * split. The two writes are not atomic, so the order decides what a failure in between leaves
- * behind. Flip first, and the worst case is a flagged transfer with no rows — inert, and reset by
- * the next pass's orphan heal. Rows first would risk rows settling a split while the payment still
- * counts as income, counting the money twice.
+ * Undo a settlement's type flip for a payment whose settlement rows are already gone. The link
+ * cleared the category and what it was before is not recorded, so the row is flagged for review
+ * instead of silently staying uncategorized.
  */
-const writeSettlement = async (venmoTransactionId: string, splitAmounts: Record<string, number>): Promise<void> => {
-  const { error: updateError } = await supabase
+const revertSettlementType = async (txn: VenmoTransactionRow): Promise<void> => {
+  const { error } = await supabase
     .from('transactions')
-    .update({ transaction_type: 'transfer', is_venmo_settlement: true, category_id: null, needs_review: false })
-    .eq('id', venmoTransactionId);
-  if (updateError) throw updateError;
-
-  const rows = Object.entries(splitAmounts).map(([splitId, amount]) => ({
-    split_id: splitId,
-    venmo_transaction_id: venmoTransactionId,
-    amount,
-  }));
-  const { error: insertError } = await supabase.from('transaction_split_settlements').insert(rows);
-  if (insertError) throw insertError;
+    .update({ transaction_type: typeWithoutSettlement(txn), pre_settlement_type: null, is_venmo_settlement: false, needs_review: true })
+    .eq('id', txn.id);
+  if (error) throw error;
 };
 
 interface SplitRow {
   id: string;
   parent_transaction_id: string;
   amount: number;
+  description: string | null;
   is_my_share: boolean;
 }
 
@@ -145,13 +124,24 @@ interface TransactionDateRow {
 }
 
 const daysAgo = (days: number): string => new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10);
+const shiftDate = (date: string, days: number): string =>
+  new Date(Date.parse(date) + days * DAY_MS).toISOString().slice(0, 10);
+
+/** What earlier repayments (Venmo and cash) already covered, per split. */
+const loadSettledAmounts = async (splitIds: string[]): Promise<Map<string, number>> => {
+  const rows = await selectInBatches<{ split_id: string; amount: number }>(splitIds, (ids) =>
+    supabase.from('transaction_split_settlements').select('split_id, amount').in('split_id', ids),
+  );
+  const settled = new Map<string, number>();
+  for (const row of rows) settled.set(row.split_id, (settled.get(row.split_id) ?? 0) + Number(row.amount));
+  return settled;
+};
 
 /**
  * Unsettled "others owe me" splits, with their derived remaining amount, newest first. Only
  * splits whose parent transaction is on or after `sinceDate` are returned (default: the last
  * DEFAULT_LOOKBACK_DAYS days; null means all history) — an old split was most likely repaid some
- * other way (cash, Zelle) or never meant to be, and should not sit in the pending list forever.
- * Read-only against transaction_splits — nothing here writes to a split, ever.
+ * other way and should not sit in the pending list forever. Read-only.
  */
 export const loadUnsettledSplits = async (
   sinceDate: string | null = daysAgo(DEFAULT_LOOKBACK_DAYS),
@@ -160,7 +150,7 @@ export const loadUnsettledSplits = async (
     (from, to) =>
       supabase
         .from('transaction_splits')
-        .select('id, parent_transaction_id, amount, is_my_share')
+        .select('id, parent_transaction_id, amount, description, is_my_share')
         .eq('is_my_share', false)
         .order('id')
         .range(from, to),
@@ -178,19 +168,13 @@ export const loadUnsettledSplits = async (
   const splits = allSplits.filter((s) => datesByTransactionId.has(s.parent_transaction_id));
   if (splits.length === 0) return [];
 
-  const splitIds = splits.map((s) => s.id);
-  const settlementRows = await selectInBatches<{ split_id: string; amount: number }>(splitIds, (ids) =>
-    supabase.from('transaction_split_settlements').select('split_id, amount').in('split_id', ids),
-  );
-  const settledBySplitId = new Map<string, number>();
-  for (const row of settlementRows) {
-    settledBySplitId.set(row.split_id, (settledBySplitId.get(row.split_id) ?? 0) + row.amount);
-  }
+  const settledBySplitId = await loadSettledAmounts(splits.map((s) => s.id));
 
   return splits
     .map((s) => ({
       splitId: s.id,
       transactionId: s.parent_transaction_id,
+      splitDescription: s.description,
       date: datesByTransactionId.get(s.parent_transaction_id)!,
       remainingAmount: Math.abs(s.amount) - (settledBySplitId.get(s.id) ?? 0),
     }))
@@ -199,49 +183,19 @@ export const loadUnsettledSplits = async (
     .sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.splitId < b.splitId ? -1 : 1));
 };
 
-interface VenmoCandidateRow {
-  id: string;
-  amount: number;
-  date: string;
-  type_manually_set: boolean | null;
-}
-
-const loadUnmatchedVenmoTransactions = async (sinceDate: string | null): Promise<VenmoCandidateRow[]> => {
-  const { data: accounts, error: accountsError } = await supabase
-    .from('accounts')
-    .select('id, institution_name, account_name');
-  if (accountsError) throw accountsError;
-  const venmoAccountIds = ((accounts ?? []) as { id: string; institution_name: string | null; account_name: string | null }[])
+const loadVenmoAccountIds = async (): Promise<string[]> => {
+  const { data, error } = await supabase.from('accounts').select('id, institution_name, account_name');
+  if (error) throw error;
+  return ((data ?? []) as { id: string; institution_name: string | null; account_name: string | null }[])
     .filter((a) => isVenmoAccount(a.institution_name, a.account_name))
     .map((a) => a.id);
-  if (venmoAccountIds.length === 0) return [];
-
-  // The date filter runs in the database, before Supabase's 1000-row page cap applies, and every
-  // page is read: filtering after the fact would silently miss rows cut off by the cap.
-  return fetchAllRows<VenmoCandidateRow>(
-    (from, to) => {
-      let query = supabase
-        .from('transactions')
-        .select('id, amount, date, type_manually_set')
-        .in('account_id', venmoAccountIds)
-        .eq('is_venmo_settlement', false)
-        // id breaks date ties so pages never skip or repeat a row
-        .order('date', { ascending: false })
-        .order('id')
-        .range(from, to);
-      if (sinceDate) query = query.gte('date', sinceDate);
-      return query;
-    },
-    { keyOf: (t) => t.id },
-  );
 };
 
 /**
  * A Venmo transaction flagged as a settlement whose settlement rows are all gone. That happens when
  * the split it settled is deleted ("Remove All Splits", or pending reconciliation recreating a
  * pending row's splits under new ids) — the rows cascade away with the split. Left alone, the
- * payment would stay a transfer settling nothing, and since candidates exclude flagged rows it
- * could never be matched again. Each orphan is reset exactly as an unlink would reset it.
+ * payment would stay a transfer settling nothing. Each orphan gets its own type back.
  */
 const healOrphanedSettlements = async (): Promise<void> => {
   const flagged = await fetchAllRows<VenmoTransactionRow>(
@@ -266,144 +220,308 @@ const healOrphanedSettlements = async (): Promise<void> => {
 };
 
 /**
- * Match unmatched Venmo transactions to unsettled splits and, when apply is true, write the
- * settlement links and retype the matched Venmo transactions as transfers. Never writes to
- * transaction_splits. Safe to re-run: already-settled splits and already-flagged Venmo
- * transactions are excluded from candidates every time.
+ * The call the sync pipeline makes once a sync's transactions are saved. It never links anything:
+ * it only resets payments whose splits were deleted. A failure here must never fail the sync.
  */
-export const reconcileVenmoSettlements = async ({
-  sinceDate = daysAgo(DEFAULT_LOOKBACK_DAYS),
-  apply = true,
-}: ReconcileVenmoOptions = {}): Promise<VenmoSettlementResult[]> => {
-  // Reset orphans before loading candidates, so a healed payment can be rematched in this pass.
-  // Healing writes, so a dry run skips it.
-  if (apply) await healOrphanedSettlements();
-
-  // A Venmo payment can settle a split up to the matcher's window before it, so reach that much
-  // further back for splits than for Venmo transactions.
-  const splitsSinceDate = sinceDate
-    ? new Date(Date.parse(sinceDate) - DEFAULT_WINDOW_DAYS * DAY_MS).toISOString().slice(0, 10)
-    : null;
-  const [unsettledSplits, venmoRows] = await Promise.all([
-    loadUnsettledSplits(splitsSinceDate),
-    loadUnmatchedVenmoTransactions(sinceDate),
-  ]);
-
-  const splitCandidates: SplitCandidate[] = unsettledSplits.map((s) => ({
-    id: s.splitId,
-    date: s.date,
-    remainingAmount: s.remainingAmount,
-  }));
-  const venmoCandidates: VenmoTransactionCandidate[] = venmoRows.map((t) => ({
-    id: t.id,
-    amount: t.amount,
-    date: t.date,
-    typeManuallySet: t.type_manually_set,
-  }));
-
-  const matches = findSettlementMatches(venmoCandidates, splitCandidates);
-
-  if (apply) {
-    for (const match of matches) {
-      await writeSettlement(match.venmoTransactionId, match.splitAmounts);
-    }
-  }
-
-  return matches.map((m) => ({
-    venmoTransactionId: m.venmoTransactionId,
-    splitIds: m.splitIds,
-    totalAmount: Object.values(m.splitAmounts).reduce((sum, amt) => sum + amt, 0),
-  }));
-};
-
-/**
- * The call the sync pipeline makes once a sync's transactions are saved. Reconciliation is a
- * cleanup pass, so a failure here must never fail the sync that triggered it.
- *
- * This applies matches without review, so it never scans unbounded history: with no sinceDate it
- * uses the default lookback. A full-history backfill goes through reconcileVenmoSettlements with
- * apply: false first, per the spec.
- */
-export const reconcileVenmoSettlementsAfterSync = async (options: { sinceDate?: string } = {}): Promise<void> => {
+export const healVenmoSettlementsAfterSync = async (): Promise<void> => {
   try {
-    const results = await reconcileVenmoSettlements({ sinceDate: options.sinceDate ?? undefined, apply: true });
-    if (results.length > 0) console.log(`Matched ${results.length} Venmo settlement(s)`);
+    await healOrphanedSettlements();
   } catch (error) {
-    console.error('Venmo settlement reconciliation failed:', error instanceof Error ? error.message : error);
+    console.error('Venmo settlement cleanup failed:', error instanceof Error ? error.message : error);
   }
 };
 
+export interface UnreviewedVenmoPayment {
+  id: string;
+  date: string;
+  /** Plaid sign: negative = money in. */
+  amount: number;
+  merchantName: string;
+  sender: string | null;
+}
+
+interface IncomingPaymentRow {
+  id: string;
+  account_id: string;
+  date: string;
+  amount: number;
+  merchant_name: string;
+  transaction_type: string | null;
+  plaid_category: PlaidPFC | null;
+}
+
 /**
- * Manual override for a match the auto-matcher missed. Validates the chosen splits sum to the
- * transaction's amount and aren't already settled, exactly like the auto-matcher would, then
- * writes the same settlement rows and type flip reconcileVenmoSettlements applies.
+ * Whether an incoming transaction looks like a person paying the user back: anything in a Venmo
+ * account, or a payment Plaid calls TRANSFER_IN (a Zelle into a bank account carries no other
+ * sign; "MARISSA PARAGANO" is all Plaid gives). Card refunds and paychecks are neither.
  */
-export const linkVenmoSettlement = async (venmoTransactionId: string, splitIds: string[]): Promise<void> => {
+const looksLikePersonToPerson = (row: IncomingPaymentRow, venmoAccountIds: Set<string>): boolean =>
+  venmoAccountIds.has(row.account_id) || row.plaid_category?.primary === 'TRANSFER_IN';
+
+/**
+ * Incoming payments that might repay a split and that the user has not dealt with: person to
+ * person (see above), still counted as a return or income (a `transfer` such as a bank top-up
+ * never lowers spending, so it cannot double count), not linked, not dismissed as "not a
+ * repayment", and with an unsettled split within the suggestion window. Each one still lowers
+ * spending until reviewed, so this list is how nothing slips through unnoticed. Computed on read;
+ * nothing is flagged in the data.
+ */
+export const loadUnreviewedVenmoPayments = async (
+  sinceDate: string = daysAgo(DEFAULT_LOOKBACK_DAYS),
+): Promise<UnreviewedVenmoPayment[]> => {
+  const [venmoAccountIds, unsettled] = await Promise.all([
+    loadVenmoAccountIds(),
+    loadUnsettledSplits(shiftDate(sinceDate, -SUGGESTION_WINDOW_DAYS)),
+  ]);
+  if (unsettled.length === 0) return [];
+
+  const payments = await fetchAllRows<IncomingPaymentRow>(
+    (from, to) =>
+      supabase
+        .from('transactions')
+        .select('id, account_id, date, amount, merchant_name, transaction_type, plaid_category')
+        .lt('amount', 0)
+        .in('transaction_type', ['return', 'income'])
+        .eq('is_venmo_settlement', false)
+        .eq('venmo_settlement_dismissed', false)
+        .gte('date', sinceDate)
+        // id breaks date ties so pages never skip or repeat a row
+        .order('date', { ascending: false })
+        .order('id')
+        .range(from, to),
+    { keyOf: (t) => t.id },
+  );
+
+  const venmoIds = new Set(venmoAccountIds);
+  const splitDays = unsettled.map((s) => Date.parse(s.date));
+  return payments
+    .filter((p) => looksLikePersonToPerson(p, venmoIds))
+    .filter((p) => splitDays.some((d) => Math.abs(d - Date.parse(p.date)) <= SUGGESTION_WINDOW_DAYS * DAY_MS))
+    .map((p) => ({
+      id: p.id,
+      date: p.date,
+      amount: Number(p.amount),
+      merchantName: p.merchant_name,
+      sender: parseVenmoSender(p.merchant_name),
+    }));
+};
+
+export interface SettlementSuggestion {
+  splitId: string;
+  transactionId: string;
+  /** The purchase's merchant_display_name/merchant_name. */
+  purchaseDescription: string;
+  splitDescription: string | null;
+  date: string;
+  remainingAmount: number;
+  /** The user's own share of the purchase, or null when it has no "Your portion" split. */
+  myShareAmount: number | null;
+  namesSender: boolean;
+  exactAmount: boolean;
+  withinWindow: boolean;
+}
+
+/** Every unsettled split this payment could repay, best guess first. Read-only. */
+export const getSettlementSuggestions = async (venmoTransactionId: string): Promise<SettlementSuggestion[]> => {
   const txn = await loadVenmoTransaction(venmoTransactionId);
-  // One payment settles one set of splits. Linking it again would let a single $50 deposit
-  // settle a second $50 split, dropping money it never covered out of the totals.
-  if (txn.is_venmo_settlement) {
-    throw new VenmoSettlementValidationError('This Venmo transaction already settles a split; unlink it first');
-  }
-  // Same direction rule reconcileVenmoSettlements enforces: a split is only ever settled by
-  // money arriving, never by money sent out. Without this, linking the wrong transaction would
-  // flip a real expense to a transfer and silently drop it out of spending totals.
+  if (txn.is_venmo_settlement) throw new VenmoSettlementValidationError('This payment is already linked; unlink it first');
   if (txn.amount >= 0) throw new VenmoSettlementValidationError('Only an incoming Venmo payment can settle a split');
 
-  const { data: splitRows, error: splitsError } = await supabase
-    .from('transaction_splits')
-    .select('id, amount')
-    .in('id', splitIds);
-  if (splitsError) throw splitsError;
-  const splits = (splitRows ?? []) as { id: string; amount: number }[];
-  if (splits.length !== splitIds.length) throw new VenmoSettlementValidationError('One or more splits not found');
+  const unsettled = await loadUnsettledSplits(shiftDate(txn.date, -DEFAULT_LOOKBACK_DAYS));
+  if (unsettled.length === 0) return [];
 
-  const { data: settlementRows, error: settlementsError } = await supabase
-    .from('transaction_split_settlements')
-    .select('split_id, amount')
-    .in('split_id', splitIds);
-  if (settlementsError) throw settlementsError;
-  const settledBySplitId = new Map<string, number>();
-  for (const row of (settlementRows ?? []) as { split_id: string; amount: number }[]) {
-    settledBySplitId.set(row.split_id, (settledBySplitId.get(row.split_id) ?? 0) + row.amount);
+  const parentIds = [...new Set(unsettled.map((s) => s.transactionId))];
+  const [parents, myShares] = await Promise.all([
+    selectInBatches<{ id: string; merchant_display_name: string | null; merchant_name: string }>(parentIds, (ids) =>
+      supabase.from('transactions').select('id, merchant_display_name, merchant_name').in('id', ids),
+    ),
+    selectInBatches<{ parent_transaction_id: string; amount: number }>(parentIds, (ids) =>
+      supabase.from('transaction_splits').select('parent_transaction_id, amount').eq('is_my_share', true).in('parent_transaction_id', ids),
+    ),
+  ]);
+  const descriptionById = new Map(parents.map((p) => [p.id, p.merchant_display_name || p.merchant_name]));
+  const myShareCount = new Map<string, number>();
+  const myShareById = new Map<string, number>();
+  for (const share of myShares) {
+    myShareCount.set(share.parent_transaction_id, (myShareCount.get(share.parent_transaction_id) ?? 0) + 1);
+    myShareById.set(share.parent_transaction_id, Math.abs(Number(share.amount)));
   }
 
-  const splitAmounts: Record<string, number> = {};
-  let total = 0;
-  for (const split of splits) {
-    const remaining = Math.abs(split.amount) - (settledBySplitId.get(split.id) ?? 0);
-    if (remaining <= AMOUNT_TOLERANCE) throw new VenmoSettlementValidationError(`Split ${split.id} is already settled`);
-    splitAmounts[split.id] = remaining;
-    total += remaining;
-  }
-
-  if (Math.abs(total - Math.abs(txn.amount)) > AMOUNT_TOLERANCE) {
-    throw new VenmoSettlementValidationError("Chosen splits' amount does not match the transaction amount");
-  }
-
-  await writeSettlement(venmoTransactionId, splitAmounts);
+  return rankSettlementSuggestions({ amount: txn.amount, date: txn.date, merchantName: txn.merchant_name }, unsettled).map(
+    ({ split, namesSender, exactAmount, withinWindow }) => ({
+      splitId: split.splitId,
+      transactionId: split.transactionId,
+      purchaseDescription: descriptionById.get(split.transactionId) ?? '',
+      splitDescription: split.splitDescription,
+      date: split.date,
+      remainingAmount: split.remainingAmount,
+      // Only one own-share split can absorb a difference; with several, linking a different amount is refused.
+      myShareAmount: myShareCount.get(split.transactionId) === 1 ? myShareById.get(split.transactionId)! : null,
+      namesSender,
+      exactAmount,
+      withinWindow,
+    }),
+  );
 };
 
 /**
- * Reverts a (manual or automatic) match: deletes its settlement rows and re-detects the
- * transaction's type as if the match had never happened. Never touches transaction_splits.
- * Refuses a transaction that is not a settlement, so it can never re-detect (and overwrite) the
- * type of an unrelated or hand-typed transaction.
+ * Loads what planSettlementLink needs for the chosen splits: each one, every split on the same
+ * purchases (to find the user's own share), and what earlier repayments already covered.
+ */
+const loadPlanSplits = async (splitIds: string[]): Promise<PlanSplit[]> => {
+  const chosen = await selectInBatches<SplitRow>(splitIds, (ids) =>
+    supabase.from('transaction_splits').select('id, parent_transaction_id, amount, description, is_my_share').in('id', ids),
+  );
+  if (chosen.length !== new Set(splitIds).size) throw new VenmoSettlementValidationError('One or more splits not found');
+
+  const parentIds = [...new Set(chosen.map((s) => s.parent_transaction_id))];
+  const siblings = await selectInBatches<SplitRow>(parentIds, (ids) =>
+    supabase.from('transaction_splits').select('id, parent_transaction_id, amount, description, is_my_share').in('parent_transaction_id', ids),
+  );
+  const byId = new Map([...siblings, ...chosen].map((s) => [s.id, s]));
+  const settled = await loadSettledAmounts([...byId.keys()]);
+
+  return [...byId.values()].map((s) => ({
+    id: s.id,
+    parentTransactionId: s.parent_transaction_id,
+    amount: Number(s.amount),
+    isMyShare: s.is_my_share,
+    settledAmount: settled.get(s.id) ?? 0,
+  }));
+};
+
+const recordSettlement = async (venmoTransactionId: string | null, plan: SettlementPlan): Promise<void> => {
+  const { error } = await supabase.rpc('record_split_settlement', {
+    p_venmo_transaction_id: venmoTransactionId,
+    p_settlements: plan.settlements,
+  });
+  if (error) throw error;
+};
+
+/**
+ * Plans a link without writing anything, so the dialog can show exactly which splits change
+ * before the user confirms.
+ */
+export const previewVenmoSettlement = async (
+  venmoTransactionId: string,
+  allocations: LinkAllocation[],
+): Promise<SettlementPlan> => {
+  const txn = await loadVenmoTransaction(venmoTransactionId);
+  if (txn.is_venmo_settlement) throw new VenmoSettlementValidationError('This payment is already linked; unlink it first');
+  return planSettlementLink(txn.amount, allocations, await loadPlanSplits(allocations.map((a) => a.splitId)));
+};
+
+/**
+ * Links one incoming Venmo payment to the splits the user chose. Each split closes at what the
+ * payment gave it (unless they still owe the rest), the user's own share absorbs any difference,
+ * and the payment becomes a transfer so it no longer counts as a return. All in one database
+ * transaction.
+ */
+export const linkVenmoSettlement = async (venmoTransactionId: string, allocations: LinkAllocation[]): Promise<SettlementPlan> => {
+  const plan = await previewVenmoSettlement(venmoTransactionId, allocations);
+  await recordSettlement(venmoTransactionId, plan);
+  return plan;
+};
+
+/** Plans a cash repayment on one split without writing anything. */
+export const previewCashSettlement = async (allocation: LinkAllocation): Promise<SettlementPlan> =>
+  planSettlementLink(-Math.abs(allocation.amount), [allocation], await loadPlanSplits([allocation.splitId]));
+
+/**
+ * Records money someone handed over in cash for their split. Cash never shows up in a synced
+ * account, so this is the only record of it. Works exactly like a Venmo link otherwise.
+ */
+export const recordCashSettlement = async (allocation: LinkAllocation): Promise<SettlementPlan> => {
+  const plan = await previewCashSettlement(allocation);
+  await recordSettlement(null, plan);
+  return plan;
+};
+
+/** Removes a cash repayment and puts back any split it resized. */
+export const removeCashSettlement = async (settlementId: string): Promise<void> => {
+  const { data, error } = await supabase
+    .from('transaction_split_settlements')
+    .select('id')
+    .eq('id', settlementId)
+    .is('venmo_transaction_id', null);
+  if (error) throw error;
+  if (!(data as unknown[] | null)?.length) throw new CashSettlementNotFoundError();
+
+  const { error: rpcError } = await supabase.rpc('remove_cash_settlement', { p_settlement_id: settlementId });
+  if (rpcError) throw rpcError;
+};
+
+/**
+ * Reverts a link: puts back every split it resized, deletes its settlement rows, and re-detects
+ * the payment's type as if it had never been linked. Refuses a transaction that is not a
+ * settlement, so it can never overwrite the type of an unrelated or hand-typed transaction.
  */
 export const unlinkVenmoSettlement = async (venmoTransactionId: string): Promise<void> => {
   const txn = await loadVenmoTransaction(venmoTransactionId);
   if (!txn.is_venmo_settlement) {
     throw new VenmoSettlementValidationError('This transaction is not linked to a split settlement');
   }
+  const { error } = await supabase.rpc('unlink_venmo_settlement', {
+    p_venmo_transaction_id: venmoTransactionId,
+    p_reverted_type: typeWithoutSettlement(txn),
+  });
+  if (error) throw error;
+};
 
-  // Rows first: if the type revert then fails, the transaction is left flagged with no rows,
-  // which the next reconcile pass heals. The other order could leave rows settling a split while
-  // the payment counts as income again.
-  const { error: deleteError } = await supabase
-    .from('transaction_split_settlements')
-    .delete()
-    .eq('venmo_transaction_id', venmoTransactionId);
-  if (deleteError) throw deleteError;
+/** Marks an incoming Venmo payment as not a repayment for any split, or undoes that. */
+export const setVenmoPaymentDismissed = async (venmoTransactionId: string, dismissed: boolean): Promise<void> => {
+  const txn = await loadVenmoTransaction(venmoTransactionId);
+  if (dismissed && txn.is_venmo_settlement) {
+    throw new VenmoSettlementValidationError('This payment is linked to a split; unlink it first');
+  }
+  const { error } = await supabase.from('transactions').update({ venmo_settlement_dismissed: dismissed }).eq('id', venmoTransactionId);
+  if (error) throw error;
+};
 
-  await revertSettlementType(txn);
+export interface SplitRepayment {
+  settlementId: string;
+  splitId: string;
+  amount: number;
+  /** null for cash. */
+  venmoTransactionId: string | null;
+  /** The Venmo payment's name, or null for cash. */
+  description: string | null;
+  date: string | null;
+}
+
+/** Every repayment recorded against a purchase's splits, Venmo and cash. Read-only. */
+export const loadRepaymentsForTransaction = async (transactionId: string): Promise<SplitRepayment[]> => {
+  const { data: splitRows, error: splitsError } = await supabase
+    .from('transaction_splits')
+    .select('id')
+    .eq('parent_transaction_id', transactionId);
+  if (splitsError) throw splitsError;
+  const splitIds = ((splitRows ?? []) as { id: string }[]).map((s) => s.id);
+  if (splitIds.length === 0) return [];
+
+  const rows = await selectInBatches<{ id: string; split_id: string; amount: number; venmo_transaction_id: string | null; created_at: string }>(
+    splitIds,
+    (ids) =>
+      supabase
+        .from('transaction_split_settlements')
+        .select('id, split_id, amount, venmo_transaction_id, created_at')
+        .in('split_id', ids),
+  );
+  const venmoIds = [...new Set(rows.map((r) => r.venmo_transaction_id).filter((id): id is string => Boolean(id)))];
+  const payments = await selectInBatches<{ id: string; date: string; merchant_name: string }>(venmoIds, (ids) =>
+    supabase.from('transactions').select('id, date, merchant_name').in('id', ids),
+  );
+  const paymentById = new Map(payments.map((p) => [p.id, p]));
+
+  return rows.map((r) => {
+    const payment = r.venmo_transaction_id ? paymentById.get(r.venmo_transaction_id) : undefined;
+    return {
+      settlementId: r.id,
+      splitId: r.split_id,
+      amount: Number(r.amount),
+      venmoTransactionId: r.venmo_transaction_id,
+      description: payment?.merchant_name ?? null,
+      date: payment?.date ?? r.created_at.slice(0, 10),
+    };
+  });
 };

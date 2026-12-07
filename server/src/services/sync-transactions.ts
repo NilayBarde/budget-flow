@@ -5,7 +5,7 @@ import { detectTransactionType, type TransactionType } from './transaction-type.
 import { loadManuallyTypedIds, loadMerchantMappings, resolveTransactionType, type MerchantMapping } from './merchant-mappings.js';
 import { reconcilePendingTransaction } from './pending-reconciliation.js';
 import { reconcileCardPaymentsAfterSync } from './card-payment-reconciliation.js';
-import { reconcileVenmoSettlementsAfterSync } from './venmo-settlement-reconciliation.js';
+import { healVenmoSettlementsAfterSync } from './venmo-settlement-reconciliation.js';
 import { redactError } from './plaid-errors.js';
 import type { SyncResult } from './plaid.js';
 import { adoptionKey, pickAdoptableTransaction, type AdoptionCandidate } from './relink.js';
@@ -442,10 +442,9 @@ export const applySyncResult = async ({
 
   await recordSuccessfulSync(plaidItemId, syncResult.nextCursor, historicalComplete);
   await reconcileCardPaymentsAfterSync(reconcileSinceDate === undefined ? {} : { sinceDate: reconcileSinceDate });
-  // Unlike card pairing, Venmo matching never auto-applies across all history: a first link's
-  // null look back falls back to the matcher's own bounded window, and a full backfill is run by
-  // hand as a dry run first.
-  await reconcileVenmoSettlementsAfterSync(reconcileSinceDate ? { sinceDate: reconcileSinceDate } : {});
+  // Venmo repayments are never linked automatically (a wrong link silently drops money out of the
+  // totals); the user links them from the review list. This only resets links whose splits were deleted.
+  await healVenmoSettlementsAfterSync();
 
   return counts;
 };
