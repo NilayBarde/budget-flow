@@ -15,18 +15,22 @@ const TYPE_LABELS: Record<TransactionType, string> = {
   investment: 'Investment',
 };
 
-const PLAID_LABELS: Record<string, string> = {
-  TRANSFER_IN: 'a transfer in',
-  TRANSFER_OUT: 'a transfer out',
-  LOAN_PAYMENTS: 'a loan or card payment',
-  INCOME: 'income',
+// What Plaid's category says, for a keyword that overrode it. Only spending, transfer, loan and
+// income categories can contradict a type (see server/src/services/type-review.ts).
+const plaidLabel = (primary: string | null): string => {
+  if (!primary) return 'something else';
+  if (primary === 'TRANSFER_IN') return 'a transfer in';
+  if (primary === 'TRANSFER_OUT') return 'a transfer out';
+  if (primary.startsWith('TRANSFER')) return 'a transfer';
+  if (primary.startsWith('LOAN')) return 'a loan or card payment';
+  if (primary === 'INCOME') return 'income';
+  return 'spending';
 };
 
 const reasonText = (item: TypeReviewItem): string => {
   if (item.reason === 'sign') return 'Nothing identified this, so it was guessed from the money going in or out';
   if (item.reason === 'plaid_unsure') return 'Plaid was not sure about this one';
-  const plaid = item.plaidPrimary ? PLAID_LABELS[item.plaidPrimary] ?? 'spending' : 'something else';
-  return `The description says ${TYPE_LABELS[item.transactionType].toLowerCase()}, Plaid says ${plaid}`;
+  return `The description says ${TYPE_LABELS[item.transactionType].toLowerCase()}, Plaid says ${plaidLabel(item.plaidPrimary)}`;
 };
 
 const ReviewRow = ({ item }: { item: TypeReviewItem }) => {

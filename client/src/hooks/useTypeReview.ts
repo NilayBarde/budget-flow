@@ -8,13 +8,21 @@ export const useTypeReview = () =>
     queryFn: api.getTypeReview,
   });
 
-// A type change moves money between spending, income and transfers, so every total goes stale.
+// A type change moves money between spending, income and transfers, so everything a transaction
+// edit refreshes (useUpdateTransaction) goes stale, plus the review list itself.
 const invalidateAfterTypeChange = (queryClient: ReturnType<typeof useQueryClient>) => {
-  queryClient.invalidateQueries({ queryKey: ['type-review'] });
-  queryClient.invalidateQueries({ queryKey: ['transactions'] });
-  queryClient.invalidateQueries({ queryKey: ['stats'] });
-  queryClient.invalidateQueries({ queryKey: ['insights'] });
-  queryClient.invalidateQueries({ queryKey: ['budget-goals'] });
+  for (const key of [
+    'type-review',
+    'transactions',
+    'stats',
+    'recurring-transactions',
+    'recurring-overview',
+    'insights',
+    'budget-goals',
+    'venmo-settlements',
+  ]) {
+    queryClient.invalidateQueries({ queryKey: [key] });
+  }
 };
 
 /** "Looks right": keep the type and stop flagging it. */

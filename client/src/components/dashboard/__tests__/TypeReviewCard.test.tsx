@@ -61,6 +61,12 @@ describe('TypeReviewCard', () => {
     expect(screen.getByText('The description says transfer, Plaid says spending')).toBeTruthy();
   });
 
+  it('names loan and other transfer categories, not spending', () => {
+    state.items = [{ ...fee, reason: 'keyword_vs_plaid', transactionType: 'expense', plaidPrimary: 'LOAN_DISBURSEMENTS' }];
+    renderCard();
+    expect(screen.getByText('The description says spending, Plaid says a loan or card payment')).toBeTruthy();
+  });
+
   it('confirms the type with Looks right', () => {
     state.items = [fee];
     renderCard();
