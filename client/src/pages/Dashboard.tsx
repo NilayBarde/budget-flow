@@ -7,6 +7,7 @@ import { RecentActivity } from '../components/dashboard/RecentActivity';
 import { BudgetStatus } from '../components/dashboard/BudgetStatus';
 import { LargeUnsplitTransactions } from '../components/dashboard/LargeUnsplitTransactions';
 import { PaybacksCard } from '../components/repayments';
+import { TypeReviewCard } from '../components/dashboard/TypeReviewCard';
 import { useMonthlyStats, useMonthNavigation, usePrefetchAdjacentMonths } from '../hooks';
 import { MONTHS } from '../utils/constants';
 
@@ -113,6 +114,8 @@ export const Dashboard = () => {
             />
 
             <PaybacksCard />
+
+            <TypeReviewCard />
           </div>
         </div>
       </div>

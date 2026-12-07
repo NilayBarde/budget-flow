@@ -37,6 +37,7 @@ const { default: investmentsRouter } = await import('./routes/investments.js');
 const { default: appSettingsRouter } = await import('./routes/app-settings.js');
 const { default: exportRouter } = await import('./routes/export.js');
 const { default: venmoSettlementsRouter } = await import('./routes/venmo-settlements.js');
+const { default: typeReviewRouter } = await import('./routes/type-review.js');
 
 console.log('Routes loaded successfully');
 
@@ -64,6 +65,7 @@ app.use('/api/investments', investmentsRouter);
 app.use('/api/settings', appSettingsRouter);
 app.use('/api/export', exportRouter);
 app.use('/api/venmo-settlements', venmoSettlementsRouter);
+app.use('/api/type-review', typeReviewRouter);
 
 console.log('Routes registered');
 

@@ -15,6 +15,7 @@ import type {
   PendingVenmoSettlement,
   OwedToPayer,
   PaybackToMatch,
+  TypeReviewItem,
   RepaymentAllocation,
   RepaymentPlan,
   RepaymentSuggestion,
@@ -306,6 +307,11 @@ export const ignorePaybackSender = (sender: string) =>
   });
 
 export const getPaybackInbox = () => fetchApi<PaybackToMatch[]>('/venmo-settlements/inbox');
+
+export const getTypeReview = () => fetchApi<TypeReviewItem[]>('/type-review');
+
+export const confirmTransactionType = (id: string) =>
+  fetchApi<{ ok: true }>(`/type-review/${id}/confirm`, { method: 'POST' });
 
 export const previewRepaymentLink = (paymentId: string, allocations: RepaymentAllocation[], owed?: OwedToPayer) =>
   fetchApi<RepaymentPlan>(`/venmo-settlements/${paymentId}/preview`, {

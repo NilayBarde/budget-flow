@@ -1,5 +1,19 @@
 export type TransactionType = 'income' | 'expense' | 'transfer' | 'investment' | 'return';
 
+/** Why a transaction's type is shown for review (see server/src/services/type-review.ts). */
+export type TypeReviewReason = 'sign' | 'keyword_vs_plaid' | 'plaid_unsure';
+
+export interface TypeReviewItem {
+  id: string;
+  date: string;
+  amount: number;
+  description: string;
+  accountName: string | null;
+  transactionType: TransactionType;
+  reason: TypeReviewReason;
+  plaidPrimary: string | null;
+}
+
 export interface Account {
   id: string;
   user_id: string;
