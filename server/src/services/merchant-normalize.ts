@@ -50,8 +50,12 @@ const CITIES = [
 /** A phone number printed where the city goes, e.g. "(877)263-9300" or "877-8144102". */
 const TRAILING_PHONE = /\s*\(?\d{3}\)?[\s-]?\d{3}-?\d{4}$/;
 
-/** A store or reference number closing the merchant: "CHIPOTLE 5059", "TST* REN 00196229", "DUANE READE #". */
-const TRAILING_STORE_NUMBER = /\s+#?\d*$/;
+/**
+ * A store or reference number closing the merchant: "CHIPOTLE 5059", "TST* REN 00196229",
+ * "DUANE READE #". One or two digits are kept, since they are often part of the name ("STUDIO 54",
+ * "PIER 17"); a short number glued to the city ("HYPRN CAFE 65NEW YORK") is dropped with the city.
+ */
+const TRAILING_STORE_NUMBER = /\s+(#\d*|\d{3,})$/;
 
 const collapse = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -64,7 +68,10 @@ const stripLocation = (s: string): string => {
   if (withoutPhone !== beforeState) return withoutPhone;
 
   for (const city of CITIES) {
-    if (beforeState.endsWith(city)) return beforeState.slice(0, -city.length);
+    if (!beforeState.endsWith(city)) continue;
+    const rest = beforeState.slice(0, -city.length);
+    // A city glued to what precedes it ("CAFE 65NEW YORK") takes that number with it: a store number
+    return /\S$/.test(rest) ? rest.replace(/\d+$/, '') : rest;
   }
   // Unknown city: keep the text, since stripping a guessed city could merge different merchants.
   return s;

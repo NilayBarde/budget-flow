@@ -35,6 +35,12 @@ describe('normalizeMerchantName', () => {
     expect(normalizeMerchantName('AplPay AMZ*TL5DZY0LLSTAMFORD CT')).toBe('amz*tl5dzy0llstamford ct');
   });
 
+  it('keeps a short number that is part of the name', () => {
+    expect(normalizeMerchantName('STUDIO 54 NEW YORK NY')).toBe('studio 54');
+    expect(normalizeMerchantName('PIER 17 NEW YORK NY')).toBe('pier 17');
+    expect(normalizeMerchantName('AplPay HYPRN CAFE 65NEW YORK NY')).toBe('hyprn cafe');
+  });
+
   it('never returns an empty string', () => {
     expect(normalizeMerchantName('BROOKLYN NY')).toBe('brooklyn ny');
     expect(normalizeMerchantName('AplPay ')).toBe('aplpay');
