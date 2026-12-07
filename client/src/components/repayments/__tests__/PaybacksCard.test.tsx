@@ -107,6 +107,17 @@ describe('PaybacksCard', () => {
     expect(ignoreMutate).toHaveBeenCalledWith('OPTUM BANK', expect.anything());
   });
 
+  it('says so when ignoring the sender fails, and keeps the offer up', () => {
+    state.inbox = [griffin];
+    dismissMutate.mockImplementation((_id: string, opts: { onSuccess?: () => void }) => opts.onSuccess?.());
+    ignoreMutate.mockImplementation((_s: string, opts: { onError?: (e: Error) => void }) => opts.onError?.(new Error('Network down')));
+    renderCard();
+    fireEvent.click(screen.getByRole('button', { name: 'Not a payback' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Always ignore' }));
+    expect(screen.getByText('Network down')).toBeTruthy();
+    expect(screen.getByText('Always ignore payments from Griffin Byer?')).toBeTruthy();
+  });
+
   it('lets the user keep seeing that sender instead', () => {
     state.inbox = [griffin];
     dismissMutate.mockImplementation((_id: string, opts: { onSuccess?: () => void }) => opts.onSuccess?.());

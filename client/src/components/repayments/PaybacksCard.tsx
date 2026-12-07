@@ -102,6 +102,7 @@ export const PaybacksCard = () => {
   const [showAllOwed, setShowAllOwed] = useState(false);
   // After "Not a payback", offer to hide everything from that sender (an HSA payout, league winnings).
   const [lastDismissed, setLastDismissed] = useState<string | null>(null);
+  const [ignoreError, setIgnoreError] = useState<string | null>(null);
   const ignoreSender = useIgnorePaybackSender();
 
   const payments = inbox.data ?? [];
@@ -127,18 +128,28 @@ export const PaybacksCard = () => {
               size="sm"
               variant="secondary"
               isLoading={ignoreSender.isPending}
-              onClick={() => ignoreSender.mutate(lastDismissed, { onSuccess: () => setLastDismissed(null) })}
+              onClick={() => {
+                setIgnoreError(null);
+                ignoreSender.mutate(lastDismissed, {
+                  onSuccess: () => setLastDismissed(null),
+                  onError: (e) => setIgnoreError(e instanceof Error ? e.message : 'Could not save that'),
+                });
+              }}
             >
               Always ignore
             </Button>
             <button
               type="button"
               aria-label="Keep showing their payments"
-              onClick={() => setLastDismissed(null)}
+              onClick={() => {
+                setIgnoreError(null);
+                setLastDismissed(null);
+              }}
               className="p-1 text-slate-500 hover:text-slate-300"
             >
               <X className="h-4 w-4" />
             </button>
+            {ignoreError && <p className="w-full text-xs text-rose-400">{ignoreError}</p>}
           </div>
         )}
         {inbox.isLoading && (
