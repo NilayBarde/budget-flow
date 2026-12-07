@@ -40,7 +40,7 @@ const main = async () => {
 
   // Bills first, so a bill typed as an investment is already a transfer when pairing runs.
   print('Card bills typed as investments', await retypeInvestmentsReadingAsCardBills({ apply }), apply);
-  print('Card payment legs', await reconcileCardPayments({ sinceDate: null, apply }), apply);
+  print('Transfer legs (card payments and cash to cash)', await reconcileCardPayments({ sinceDate: null, apply }), apply);
 
   if (!apply) console.log('Dry run only. Re-run with --apply to save.');
 };

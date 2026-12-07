@@ -25,10 +25,22 @@ export interface PairingRow {
   description?: string | null;
   /** Institution and account name, e.g. "Bilt Rewards Bilt Blue Card". */
   account_label?: string | null;
+  /** A Venmo account. Plaid types it checking, but its transfers are payments to people. */
+  is_venmo?: boolean;
 }
 
-// Card payments post to the card a day or two after they leave the bank.
-const DEFAULT_WINDOW_DAYS = 3;
+/** Two legs of one move between the user's own accounts. */
+export interface TransferPair {
+  /** The leg money left (positive amount). */
+  outId: string;
+  /** The leg money arrived in (negative amount). */
+  inId: string;
+}
+
+// Card payments usually post to the card a day or two after they leave the bank, but some take
+// up to a week (decided in docs/plans/classification-redesign.md). Each leg still needs evidence
+// of a payment and a unique match, so a wider window does not pair unrelated rows.
+const DEFAULT_WINDOW_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const toCents = (amount: number): number => Math.round(Math.abs(amount) * 100);
@@ -107,18 +119,17 @@ const looksLikeFundingForCard = (bank: PairingRow, card: PairingRow): boolean =>
 };
 
 /**
- * Find the rows that are a leg of a credit card payment but are not typed as a transfer yet.
+ * Find credit card payments: the card leg and the cash account leg that funded it.
  * A card payment is paired with the cash account outflow of the exact same amount within a few
  * days. Ambiguous matches are skipped rather than guessed, rows the user typed by hand are left
  * alone, and an investment is never demoted: weekly brokerage debits can equal a card bill to
  * the cent, and what counts as "invested" is the user's decision.
  *
- * @returns ids of the rows to retype as transfers
  */
-export const findCardPaymentCounterparts = (
+export const findCardPaymentPairs = (
   rows: PairingRow[],
   windowDays: number = DEFAULT_WINDOW_DAYS,
-): string[] => {
+): TransferPair[] => {
   const cardLegs = rows.filter(r => r.is_credit_card && r.amount < 0 && isPaymentLeg(r));
   const bankLegs = rows.filter(
     r => r.is_cash_account && r.amount > 0 && !isLockedNonTransfer(r) && r.transaction_type !== 'investment',
@@ -146,13 +157,72 @@ export const findCardPaymentCounterparts = (
   const claims = new Map<string, number>();
   for (const bankId of chosenBank.values()) claims.set(bankId, (claims.get(bankId) ?? 0) + 1);
 
-  const toRetype = new Set<string>();
-  for (const [cardId, bankId] of chosenBank) {
-    if (claims.get(bankId) !== 1) continue;
-    const card = byId.get(cardId)!;
-    const bank = byId.get(bankId)!;
-    if (card.transaction_type !== 'transfer') toRetype.add(card.id);
-    if (bank.transaction_type !== 'transfer') toRetype.add(bank.id);
+  return [...chosenBank]
+    .filter(([, bankId]) => claims.get(bankId) === 1)
+    .map(([cardId, bankId]) => ({ outId: bankId, inId: cardId }));
+};
+
+/**
+ * The legs of credit card payments that are not typed as a transfer yet.
+ *
+ * @returns ids of the rows to retype as transfers
+ */
+export const findCardPaymentCounterparts = (
+  rows: PairingRow[],
+  windowDays: number = DEFAULT_WINDOW_DAYS,
+): string[] => {
+  const byId = new Map(rows.map(r => [r.id, r]));
+  return findCardPaymentPairs(rows, windowDays)
+    .flatMap(pair => [pair.outId, pair.inId])
+    .filter(id => byId.get(id)!.transaction_type !== 'transfer');
+};
+
+// ── Cash to cash ─────────────────────────────────────────────────────────
+
+// A leg of a move between two cash accounts (Capital One to Wealthfront) must say so on its own:
+// already a transfer or investment, or a Plaid transfer or loan category. A row Plaid calls
+// spending, a Venmo row, and a type the user locked to something else never pair.
+const looksLikeCashTransferLeg = (row: PairingRow): boolean =>
+  row.is_cash_account &&
+  !row.is_venmo &&
+  !isLockedNonTransfer(row) &&
+  !(row.plaid_primary && SPENDING_PFC_PRIMARY.includes(row.plaid_primary)) &&
+  (row.transaction_type === 'transfer' ||
+    row.transaction_type === 'investment' ||
+    /^(TRANSFER|LOAN)/.test(row.plaid_primary ?? ''));
+
+/**
+ * Find moves between two of the user's cash accounts: the same amount leaving one and arriving
+ * in another within the window. A leg with more than one possible partner pairs with none.
+ */
+export const findCashTransferPairs = (
+  rows: PairingRow[],
+  windowDays: number = DEFAULT_WINDOW_DAYS,
+): TransferPair[] => {
+  const legs = rows.filter(looksLikeCashTransferLeg);
+  const outs = legs.filter(r => r.amount > 0);
+  const ins = legs.filter(r => r.amount < 0);
+  const partners = (leg: PairingRow, others: PairingRow[]) =>
+    others.filter(other =>
+      other.account_id !== leg.account_id &&
+      toCents(other.amount) === toCents(leg.amount) &&
+      daysBetween(other.date, leg.date) <= windowDays);
+
+  const pairs: TransferPair[] = [];
+  for (const out of outs) {
+    const candidates = partners(out, ins);
+    if (candidates.length !== 1) continue;
+    const arrival = candidates[0];
+    if (partners(arrival, outs).length !== 1) continue;
+    pairs.push({ outId: out.id, inId: arrival.id });
   }
-  return [...toRetype];
+  return pairs;
+};
+
+/** Every move between the user's own accounts: card payments, then cash to cash. */
+export const findTransferPairs = (rows: PairingRow[], windowDays: number = DEFAULT_WINDOW_DAYS): TransferPair[] => {
+  const cardPairs = findCardPaymentPairs(rows, windowDays);
+  const used = new Set(cardPairs.flatMap(pair => [pair.outId, pair.inId]));
+  const cashPairs = findCashTransferPairs(rows.filter(r => !used.has(r.id)), windowDays);
+  return [...cardPairs, ...cashPairs];
 };
