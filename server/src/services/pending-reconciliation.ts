@@ -106,7 +106,9 @@ export async function reconcilePendingTransaction(
     repaidSplitIds = new Set(((settlementRows ?? []) as { split_id: string }[]).map(r => r.split_id));
   }
 
-  if (p.is_split && splits.length && !existingSplitCount) {
+  // Splits on the pending row mean it was split, whatever its flag says; copying on the flag alone
+  // would delete those splits, and any repayments on them, with the pending row.
+  if (splits.length && !existingSplitCount) {
     // A repaid split was sized by the payment, so it keeps its amount; the rest absorb any tip.
     const scaled = scaleSplits(splits, postedAmount, splits.map(s => repaidSplitIds.has(s.id)));
     const { error: markError } = await supabase.from('transactions').update({ is_split: true }).eq('id', postedLocalId);
@@ -126,21 +128,50 @@ export async function reconcilePendingTransaction(
   }
 
   // Move each repayment, and the record of which own share absorbed a difference, to the matching
-  // new split. Runs on a retry too: the new ids are derived, so the mapping is the same.
-  if (p.is_split && pendingSplitIds.length) {
-    for (const pendingSplitId of pendingSplitIds) {
-      const newId = postedSplitId(postedLocalId, pendingSplitId);
-      if (repaidSplitIds.has(pendingSplitId)) {
+  // new split. Runs on a retry too: the new ids are derived, so the mapping is the same. A retry of
+  // an attempt made before ids were derived finds random ids instead, so it matches on label and
+  // whose share it is. A split with no match keeps its repayments where they are: they go with the
+  // pending row, and the sync's cleanup returns the payment to the review list rather than leaving
+  // a link that points at no split.
+  if (splits.length) {
+    const { data: postedRows, error: postedError } = await supabase
+      .from('transaction_splits')
+      .select('id, description, is_my_share')
+      .eq('parent_transaction_id', postedLocalId);
+    if (postedError) throw postedError;
+    const posted = (postedRows ?? []) as { id: string; description: string; is_my_share: boolean }[];
+    const claimed = new Set<string>();
+    const targetFor = (pendingSplit: (typeof splits)[number]): string | null => {
+      const derived = postedSplitId(postedLocalId, pendingSplit.id);
+      const match =
+        posted.find((s) => s.id === derived && !claimed.has(s.id)) ??
+        posted.find(
+          (s) => !claimed.has(s.id) && s.description === pendingSplit.description && s.is_my_share === pendingSplit.is_my_share,
+        );
+      if (!match) return null;
+      claimed.add(match.id);
+      return match.id;
+    };
+
+    for (const pendingSplit of splits) {
+      const newId = targetFor(pendingSplit);
+      if (!newId) {
+        if (repaidSplitIds.has(pendingSplit.id)) {
+          console.warn(`Pending split ${pendingSplit.id} has no match on posted row ${postedLocalId}; its repayments return to review`);
+        }
+        continue;
+      }
+      if (repaidSplitIds.has(pendingSplit.id)) {
         const { error } = await supabase
           .from('transaction_split_settlements')
           .update({ split_id: newId })
-          .eq('split_id', pendingSplitId);
+          .eq('split_id', pendingSplit.id);
         if (error) throw error;
       }
       const { error: myShareError } = await supabase
         .from('transaction_split_settlements')
         .update({ my_share_split_id: newId })
-        .eq('my_share_split_id', pendingSplitId);
+        .eq('my_share_split_id', pendingSplit.id);
       if (myShareError) throw myShareError;
     }
   }

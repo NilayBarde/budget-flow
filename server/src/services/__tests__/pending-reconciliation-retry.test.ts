@@ -14,6 +14,8 @@ const db = {
   splitCountByParent: {} as Record<string, number>,
   /** Repayment rows recorded against splits: split_id per row. */
   settlementSplitIds: [] as string[],
+  /** Splits already on each posted row (from an earlier attempt), plus any the code inserts. */
+  postedSplits: {} as Record<string, { id: string; description: string; is_my_share: boolean }[]>,
   /** Calls that should fail, by name. */
   fail: new Set<'lookup' | 'carry_fields' | 'split_count' | 'mark_split' | 'insert_splits' | 'tags_select' | 'upsert_tags' | 'delete'>(),
 };
@@ -47,13 +49,20 @@ const makeBuilder = (table: string) => {
         if (db.fail.has('split_count')) return resolve({ data: null, count: null, error });
         // Honors the parent filter, so a query that forgot it would read the wrong row's count.
         const parent = entry.filters.find(([column]) => column === 'parent_transaction_id')?.[1] as string;
-        return resolve({ data: null, count: db.splitCountByParent[parent] ?? 0, error: null });
+        const rows = db.postedSplits[parent] ?? [];
+        return resolve({ data: rows, count: db.splitCountByParent[parent] ?? rows.length, error: null });
       }
       if (table === 'transaction_split_settlements' && entry.op === 'select') {
         const ids = entry.filters.find(([column]) => column === 'split_id')?.[1] as string[];
         return resolve({ data: db.settlementSplitIds.filter((id) => ids.includes(id)).map((split_id) => ({ split_id })), error: null });
       }
-      if (table === 'transaction_splits' && entry.op === 'insert') return resolve({ data: null, error: db.fail.has('insert_splits') ? error : null });
+      if (table === 'transaction_splits' && entry.op === 'insert') {
+        if (db.fail.has('insert_splits')) return resolve({ data: null, error });
+        for (const row of entry.payload as { id: string; parent_transaction_id: string; description: string; is_my_share: boolean }[]) {
+          (db.postedSplits[row.parent_transaction_id] ??= []).push(row);
+        }
+        return resolve({ data: null, error: null });
+      }
       if (table === 'transactions' && entry.op === 'update') {
         // The update that marks the row as split is told apart from the one that carries fields over.
         const markingSplit = Boolean((entry.payload as { is_split?: boolean }).is_split);
@@ -97,6 +106,7 @@ describe('reconcilePendingTransaction', () => {
     db.pending = null;
     db.splitCountByParent = {};
     db.settlementSplitIds = [];
+    db.postedSplits = {};
     db.fail = new Set();
   });
 
@@ -127,7 +137,12 @@ describe('reconcilePendingTransaction', () => {
     it('still moves them on a retry that skips copying the splits, using the same derived ids', async () => {
       db.pending = splitPending;
       db.settlementSplitIds = ['pending-friend'];
-      db.splitCountByParent = { 'posted-row': 2 };
+      db.postedSplits = {
+        'posted-row': [
+          { id: postedSplitId('posted-row', 'pending-mine'), description: 'mine', is_my_share: true },
+          { id: postedSplitId('posted-row', 'pending-friend'), description: 'friend', is_my_share: false },
+        ],
+      };
 
       await reconcilePendingTransaction('posted-row', 50, 'plaid-pending');
 
@@ -135,6 +150,47 @@ describe('reconcilePendingTransaction', () => {
       expect(opsOf('transaction_split_settlements', 'update')).toContainEqual(
         expect.objectContaining({ payload: { split_id: postedSplitId('posted-row', 'pending-friend') } }),
       );
+    });
+  });
+
+  describe('review fixes', () => {
+    it('matches on label and whose share it is when an older attempt copied the splits under random ids', async () => {
+      db.pending = splitPending;
+      db.settlementSplitIds = ['pending-friend'];
+      db.postedSplits = {
+        'posted-row': [
+          { id: 'random-mine', description: 'mine', is_my_share: true },
+          { id: 'random-friend', description: 'friend', is_my_share: false },
+        ],
+      };
+
+      await reconcilePendingTransaction('posted-row', 50, 'plaid-pending');
+
+      const moves = opsOf('transaction_split_settlements', 'update').map((o) => o.payload);
+      expect(moves).toContainEqual({ split_id: 'random-friend' });
+      expect(moves).toContainEqual({ my_share_split_id: 'random-mine' });
+    });
+
+    it('never points a repayment at a split that does not exist', async () => {
+      db.pending = splitPending;
+      db.settlementSplitIds = ['pending-friend'];
+      db.postedSplits = { 'posted-row': [{ id: 'unrelated', description: 'someone else', is_my_share: false }] };
+
+      await reconcilePendingTransaction('posted-row', 50, 'plaid-pending');
+
+      expect(opsOf('transaction_split_settlements', 'update').filter((o) => 'split_id' in (o.payload as object))).toEqual([]);
+    });
+
+    it('copies and moves splits even when the pending row is not flagged as split', async () => {
+      db.pending = { ...splitPending, is_split: false };
+      db.settlementSplitIds = ['pending-friend'];
+
+      await reconcilePendingTransaction('posted-row', 50, 'plaid-pending');
+
+      expect(opsOf('transaction_splits', 'insert')).toHaveLength(1);
+      expect(opsOf('transaction_split_settlements', 'update').map((o) => o.payload)).toContainEqual({
+        split_id: postedSplitId('posted-row', 'pending-friend'),
+      });
     });
   });
 
